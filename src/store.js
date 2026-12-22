@@ -13,6 +13,8 @@ export function validateBackup(d) {
   for (const r of d.records) if (!r || !str(r.id) || !str(r.title) || !str(r.author) || !str(r.kind)) throw new Error('invalid backup record');
   const c = d.config;
   if (c.installed !== true || !str(c.libraryName) || !['pemda','school','small'].includes(c.profile) || !str(c.appSecret) || c.appSecret.length < 32) throw new Error('invalid backup config');
+  for (const key of ['address', 'hours', 'phone', 'email', 'adminName', 'adminRole', 'adminEmail'])
+    if (c[key] !== undefined && typeof c[key] !== 'string') throw new Error('invalid backup config field');
   if (d.admins.length < 1) throw new Error('invalid backup: no admin');
   const uniq = (arr, k) => new Set(arr.map(x => x[k])).size === arr.length;
   if (!uniq(d.admins, 'id') || !uniq(d.admins, 'username') || !uniq(d.records, 'id')) throw new Error('invalid backup: duplicate ids');
