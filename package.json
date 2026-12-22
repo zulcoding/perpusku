@@ -1,0 +1,1 @@
+{"name":"library-spike-hono","version":"0.1.0","private":true,"type":"module","scripts":{"start":"bun src/server.js","start:node":"node src/server.js","test":"bun test","build":"bun build src/server.js --target=bun --outdir=dist"},"dependencies":{"hono":"^4.6.0","@hono/node-server":"^1.13.0","mysql2":"^3.11.0"}}
