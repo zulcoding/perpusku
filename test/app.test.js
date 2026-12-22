@@ -71,3 +71,24 @@ test('stale generation restore rejected', async () => {
   await expect(store.importAll(backup, 0)).rejects.toThrow('stale generation');
   expect(store.generation).toBe(1);
 });
+
+test('PustakaKu UI routes guarded and render', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lib-ui-'));
+  const app = createApp(new FileStore(dir), {});
+  const install = await (await app.request('/install')).text();
+  expect(install).toContain('PustakaKu'); expect(install).toContain('Jenis Perpustakaan'); expect(install).toContain('Akun Admin');
+  for (const p of ['/', '/sirkulasi', '/katalog', '/anggota', '/laporan', '/pengaturan'])
+    expect((await app.request(p)).status).toBe(302); // -> /install before install
+  await app.request('/install', form({ libraryName: 'Perpus UI', profile: 'pemda', username: 'admin', password: 'password123' }));
+  expect((await app.request('/')).status).toBe(302); // -> /login
+  const login = await app.request('/login', form({ username: 'admin', password: 'password123' }));
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const checks = { '/': 'Peringatan Keterlambatan', '/sirkulasi': 'Pindai / ketik kode', '/katalog': 'Bumi Manusia', '/anggota': 'Daftar Anggota', '/laporan': 'Peminjaman per Kategori', '/pengaturan': 'Aturan Peminjaman' };
+  for (const [p, needle] of Object.entries(checks)) {
+    const r = await app.request(p, { headers: { cookie } });
+    expect(r.status).toBe(200); const html = await r.text();
+    expect(html).toContain('PustakaKu'); expect(html).toContain(needle); expect(html).toContain('bottomnav');
+  }
+  const katalog = await (await app.request('/katalog?q=Contoh', { headers: { cookie } })).text();
+  expect(katalog).toContain('Contoh Buku Demo'); // real record searchable
+});
