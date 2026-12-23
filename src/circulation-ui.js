@@ -15,7 +15,10 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   const active = loans.filter(isActive).sort((a, b) => b.loanedAt.localeCompare(a.loanedAt));
   const recentReturns = loans.filter(l => !isActive(l) && (!checkout || !member || l.memberId === member.id))
     .sort((a, b) => b.returnedAt.localeCompare(a.returnedAt)).slice(0, 20);
-  const row = l => `<tr><td><strong>${esc(byBook.get(l.recordId)?.title)}</strong><small class="row-meta mono">${esc(copyCode(l.recordId, l.copyNumber))}</small></td><td>${esc(byMember.get(l.memberId)?.name)}</td><td>${dateLabel(l.dueAt)}</td><td>${isActive(l) ? '<span class="badge accent">Dipinjam</span>' : `<span class="badge">Kembali ${dateLabel(l.returnedAt)}</span>`}</td></tr>`;
+  const row = l => {
+    const borrower = byMember.get(l.memberId);
+    return `<tr><td><strong>${esc(byBook.get(l.recordId)?.title)}</strong><small class="row-meta mono">${esc(copyCode(l.recordId, l.copyNumber))}</small></td><td>${borrower ? `${esc(borrower.name)}<small class="row-meta mono">${esc(borrower.code)}</small>` : ''}</td><td>${dateLabel(l.dueAt)}</td><td>${isActive(l) ? '<span class="badge accent">Dipinjam</span>' : `<span class="badge">Kembali ${dateLabel(l.returnedAt)}</span>`}</td></tr>`;
+  };
   const loanSection = (id, title, entries, empty) => `<section class="card desk-history" aria-labelledby="${id}"><div class="section-head"><h3 id="${id}">${title}</h3><span class="badge">${entries.length} transaksi</span></div>
     ${entries.length ? `<div class="table-wrap"><table><thead><tr><th>Buku</th><th>Anggota</th><th>Jatuh Tempo (WIB)</th><th>Status</th></tr></thead><tbody>${entries.map(row).join('')}</tbody></table></div>` : `<p class="text2">${empty}</p>`}</section>`;
   return `

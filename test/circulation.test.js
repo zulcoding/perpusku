@@ -180,6 +180,35 @@ test('active loan title and copy stay visible apart from the 20 most recent retu
   }
 }));
 
+test('circulation rows pair same-name members with the correct card and copy in active loans and returns', () => withFile(async store => {
+  const { request } = await setup(store);
+  const record = await store.addRecord({ title: 'Buku Bersama', author: 'Penulis', kind: 'book', copies: 2 });
+  const pairs = [[`${record.id}:1`, 'AG-001'], [`${record.id}:2`, 'AG-002']];
+  for (const [copy, card] of pairs) {
+    await addMember(request, card);
+    expect((await commit(request, await loanToken(request, copy, card))).status).toBe(303);
+  }
+
+  async function expectRows(path, sectionId) {
+    const response = await request(path);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    const section = html.match(new RegExp(`<section[^>]+aria-labelledby="${sectionId}"[^>]*>([\\s\\S]*?)</section>`));
+    expect(section).not.toBeNull();
+    const rows = section[1].match(/<tr><td>[\s\S]*?<\/tr>/g) || [];
+    expect(rows).toHaveLength(pairs.length);
+    for (const [copy, card] of pairs) {
+      const row = rows.find(tr => tr.includes(`>${copy}</small></td>`));
+      expect(row, `wrong member cell for copy ${copy}`).toContain(`<td>Dewi &lt;Pemustaka&gt;<small class="row-meta mono">${card}</small></td>`);
+    }
+  }
+
+  await expectRows('/sirkulasi?mode=pinjam&member=AG-001', 'active-loans-title');
+  await expectRows('/sirkulasi?mode=kembali', 'active-loans-title');
+  for (const [copy] of pairs) expect((await commit(request, await returnToken(request, copy))).status).toBe(303);
+  await expectRows('/sirkulasi?mode=kembali', 'returned-loans-title');
+}));
+
 async function checkRestore(store, reopen, { request, cookie }) {
   const record = (await store.listRecords()).find(r => r.title === 'Contoh Buku Demo');
   const copy = `${record.id}:1`;
