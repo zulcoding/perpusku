@@ -331,12 +331,12 @@ test('Node server uses an isolated no-network environment, serves health, and ex
   try {
     const deadline = Date.now() + 5000; let port;
     while (Date.now() < deadline && !port) {
-      const match = stdout.match(/node listening (\d+)/); if (match) { port = Number(match[1]); break; }
+      const match = stdout.match(/node listening 127\.0\.0\.1:(\d+)/); if (match) { port = Number(match[1]); break; }
       const ended = await Promise.race([exit.then(value => ({ ended: value })), Bun.sleep(20).then(() => null)]);
       if (ended) throw new Error(`Node server exited before listening: ${JSON.stringify(ended.ended)} ${stderr}`);
     }
     expect(port).toBeGreaterThan(0);
-    const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) });
+    const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000), proxy: false });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, installed: false, runtime: 'node' });
   } finally {
@@ -349,4 +349,4 @@ test('Node server uses an isolated no-network environment, serves health, and ex
   }
   expect(result).not.toBeNull();
   expect(result.signal).toBe('SIGTERM');
-});
+}, 12000);

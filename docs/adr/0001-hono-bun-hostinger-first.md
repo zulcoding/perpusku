@@ -48,7 +48,7 @@ They could simplify some runtime code, but would remove the Node exit and make c
 
 ## Verification and follow-up
 
-- Run the Bun suite and `node --check src/*.js` in CI.
+- Run the Bun suite and check every source file in CI with `for file in src/*.js; do node --check "$file"; done`.
 - Run a Node-process health smoke test without fixed ports or external services.
 - Keep `docs/COMPATIBILITY.md` honest about verified and unverified targets.
 - Create a superseding ADR if production hosting requires PHP, another database, or Bun-only features.
