@@ -63,8 +63,7 @@ const expressionBoolean = (value, expected) => {
 };
 const workflowGuardPasses = source => {
   const entries = workflowJobs(source).flatMap(({ job, steps }) => steps.map(step => ({ job, step })));
-  const disabled = ({ job, step }) => expressionBoolean(job?.if, false) || expressionBoolean(step?.if, false)
-    || expressionBoolean(job?.['continue-on-error'], true) || expressionBoolean(step?.['continue-on-error'], true);
+  const disabled = ({ job, step }) => ['if', 'shell', 'continue-on-error'].some(key => key in (job || {}) || key in (step || {}));
   const requiredCommands = ['bun test', 'for file in src/*.js; do node --check "$file"; done'];
   return requiredCommands.every(required => {
     const matches = entries.filter(({ step }) => typeof step?.run === 'string' && step.run.trim() === required);
@@ -259,7 +258,9 @@ test('CI guard parses YAML steps and rejects disabled or bypassed required check
   const bunCommand = 'bun test';
   const nodeCommand = 'for file in src/*.js; do node --check "$file"; done';
   const positiveInline = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}`;
-  const positiveBlockWithSibling = `steps:\n  - run: |\n      ${bunCommand}\n    shell: bash\n  - run: |-\n      ${nodeCommand}\n    shell: bash`;
+  const positiveBlockWithSibling = `steps:\n  - run: |\n      ${bunCommand}\n    name: Bun\n  - run: |-\n      ${nodeCommand}\n    name: Node`;
+  const negativeIfFailure = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    if: failure()`;
+  const negativeShell = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    shell: bash {0}`;
   const negativeBunBypass = `steps:\n  - run: ${bunCommand} || true\n  - run: ${nodeCommand}`;
   const negativeNodeGlob = `steps:\n  - run: ${bunCommand}\n  - run: node --check src/*.js`;
   const negativeContinueOnError = `steps:\n  - run: ${bunCommand}\n    continue-on-error: true\n  - run: ${nodeCommand}`;
@@ -278,9 +279,11 @@ test('CI guard parses YAML steps and rejects disabled or bypassed required check
   expect(workflowGuardPasses(positiveInline)).toBe(true);
   expect(workflowGuardPasses(positiveBlockWithSibling)).toBe(true);
   expect(workflowSteps(positiveBlockWithSibling)).toEqual([
-    { run: `${bunCommand}\n`, shell: 'bash' },
-    { run: nodeCommand, shell: 'bash' }
+    { run: `${bunCommand}\n`, name: 'Bun' },
+    { run: nodeCommand, name: 'Node' }
   ]);
+  expect(workflowGuardPasses(negativeIfFailure)).toBe(false);
+  expect(workflowGuardPasses(negativeShell)).toBe(false);
   expect(workflowGuardPasses(negativeBunBypass)).toBe(false);
   expect(workflowGuardPasses(negativeNodeGlob)).toBe(false);
   expect(workflowGuardPasses(negativeContinueOnError)).toBe(false);
