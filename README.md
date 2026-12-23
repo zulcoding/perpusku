@@ -36,3 +36,13 @@ UI: PustakaKu design (Arena Option A, muse-ember-max, voted by Rizky 2026-12-23)
 Loans are due after 14 days; dates are shown in WIB. Returns release the copy and keep its history. Back up before changing stores: the JSON backup now includes members and loans, and restoring a legacy backup replaces circulation data with empty lists. Use one process with FileStore; use the MySQL-backed store for concurrent server instances.
 
 For the optional SQL integration test, set `CIRCULATION_TEST_MYSQL_URL` to a dedicated, empty, disposable MySQL/MariaDB database before `bun test`. The test creates and removes app tables there.
+
+## Screenshots
+
+Landing, dashboard, and circulation screenshots are pending deployment.
+
+## Logo and GitHub Pages
+
+![PustakaKu logo](docs/assets/logo.svg)
+
+GitHub Pages source is prepared in [`docs/index.html`](docs/index.html), but Pages has not been activated. The file is a static project introduction, not a hosted app demo. Activation is up to Rizky.
