@@ -229,6 +229,6 @@ test('records API rejects malformed titles with 400 and does not mutate storage'
 
 test('CI commands pinned in workflow docs', async () => {
   const cmd='for file in src/*.js; do node --check "$file"; done';
-  const [wf,contrib]=await Promise.all([readFile(join(repoRoot,'.github/workflows/ci.yml'),'utf8'),readFile(join(repoRoot,'CONTRIBUTING.md'),'utf8')]);
-  expect(wf).toContain('bun test'); expect(wf).toContain(cmd); expect(contrib).toContain(cmd);
+  const [wf,contrib,adr]=await Promise.all([readFile(join(repoRoot,'.github/workflows/ci.yml'),'utf8'),readFile(join(repoRoot,'CONTRIBUTING.md'),'utf8'),readFile(join(repoRoot,'docs/adr/0001-hono-bun-hostinger-first.md'),'utf8')]);
+  expect(wf).toContain('bun test'); expect(wf).toContain(cmd); expect(contrib).toContain(cmd); expect(adr).toContain(cmd);
 });
