@@ -10,7 +10,13 @@ export function validateBackup(d) {
   if (!d || typeof d !== 'object' || !d.config || typeof d.config !== 'object') throw new Error('invalid backup');
   if (!Array.isArray(d.admins) || !Array.isArray(d.records)) throw new Error('invalid backup');
   for (const a of d.admins) if (!a || !str(a.id) || !str(a.username) || typeof a.passwordHash !== 'string' || !/^scrypt:[0-9a-f]{32}:[0-9a-f]{128}$/.test(a.passwordHash)) throw new Error('invalid backup admin');
-  for (const r of d.records) if (!r || !str(r.id) || !str(r.title) || !str(r.author) || !str(r.kind)) throw new Error('invalid backup record');
+  for (const r of d.records) {
+    if (!r || !str(r.id) || !str(r.title) || !str(r.author) || !str(r.kind)) throw new Error('invalid backup record');
+    for (const key of ['publisher', 'isbn', 'classification'])
+      if (r[key] !== undefined && r[key] !== null && typeof r[key] !== 'string') throw new Error('invalid backup record field');
+    if (r.year !== undefined && r.year !== null && (!Number.isInteger(r.year) || r.year < 1000 || r.year > 9999)) throw new Error('invalid backup year');
+    if (r.copies !== undefined && (!Number.isInteger(r.copies) || r.copies < 1 || r.copies > 100000)) throw new Error('invalid backup copies');
+  }
   const c = d.config;
   if (c.installed !== true || !str(c.libraryName) || !['pemda','school','small'].includes(c.profile) || !str(c.appSecret) || c.appSecret.length < 32) throw new Error('invalid backup config');
   for (const key of ['address', 'hours', 'phone', 'email', 'adminName', 'adminRole', 'adminEmail'])
@@ -44,6 +50,15 @@ export class FileStore {
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
   async listRecords() { return structuredClone((await this.load()).records); }
   async addRecord(r, gen) { return this.mutate(d => { const rec = { id: randomUUID(), ...r }; d.records.push(rec); return rec; }, gen); }
+  async importRecords(rows, gen) { return this.mutate(d => {
+    const keys = new Set(d.records.map(recordKey)); let inserted = 0; const skipped = [];
+    for (const input of rows) {
+      const { _row, ...record } = input; const key = recordKey(record);
+      if (keys.has(key)) { skipped.push({ row: _row, reason: 'duplikat ISBN atau judul/pengarang' }); continue; }
+      d.records.push({ id: randomUUID(), ...record }); keys.add(key); inserted++;
+    }
+    return { inserted, skipped };
+  }, gen); }
   async install(config, username, passwordHash, demo) { return this.mutate(d => {
     if (d.config.installed) return false;
     d.admins = [{ id: randomUUID(), username, passwordHash }];
@@ -53,20 +68,45 @@ export class FileStore {
     await this.serialize(async () => { if (gen !== undefined && gen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' }); await this.load(); await this.persist(next); this.data = next; this.generation++; }); }
 }
 
+const cleanKey = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+const recordKey = record => {
+  const isbn = String(record.isbn || '').replace(/[^0-9X]/gi, '').toUpperCase();
+  return isbn ? `isbn:${isbn}` : `book:${cleanKey(record.title)}|${cleanKey(record.author)}`;
+};
+
 export class MySqlStore {
-  constructor(url) { this.url = url; this.pool = null; this.generation = 0; this.queue = Promise.resolve(); }
+  constructor(url) { this.url = url; this.pool = null; this.ready = null; this.generation = 0; this.queue = Promise.resolve(); }
   serialize(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
-  async db() { if (!this.pool) { const mysql = (await import('mysql2/promise')).default; this.pool = mysql.createPool(this.url);
-    await this.pool.query('CREATE TABLE IF NOT EXISTS app_config (k VARCHAR(64) PRIMARY KEY, v JSON NOT NULL)');
-    await this.pool.query('CREATE TABLE IF NOT EXISTS admins (id VARCHAR(36) PRIMARY KEY, username VARCHAR(128) UNIQUE NOT NULL, password_hash VARCHAR(255) NOT NULL)');
-    await this.pool.query('CREATE TABLE IF NOT EXISTS records (id VARCHAR(36) PRIMARY KEY, title VARCHAR(255) NOT NULL, author VARCHAR(255) NOT NULL, kind VARCHAR(64) NOT NULL)');
-  } return this.pool; }
+  async db() {
+    if (!this.pool) { const mysql = (await import('mysql2/promise')).default; this.pool = mysql.createPool(this.url); }
+    if (!this.ready) this.ready = (async () => {
+      await this.pool.query('CREATE TABLE IF NOT EXISTS app_config (k VARCHAR(64) PRIMARY KEY, v JSON NOT NULL)');
+      await this.pool.query('CREATE TABLE IF NOT EXISTS admins (id VARCHAR(36) PRIMARY KEY, username VARCHAR(128) UNIQUE NOT NULL, password_hash VARCHAR(255) NOT NULL)');
+      await this.pool.query('CREATE TABLE IF NOT EXISTS records (id VARCHAR(36) PRIMARY KEY, title VARCHAR(255) NOT NULL, author VARCHAR(255) NOT NULL, kind VARCHAR(64) NOT NULL)');
+      const [columns] = await this.pool.query('SHOW COLUMNS FROM records'); const present = new Set(columns.map(c => c.Field));
+      const additions = { publisher: 'VARCHAR(255) NULL', publication_year: 'SMALLINT UNSIGNED NULL', isbn: 'VARCHAR(32) NULL', classification: 'VARCHAR(128) NULL', copies: 'INT UNSIGNED NOT NULL DEFAULT 1' };
+      for (const [name, definition] of Object.entries(additions)) if (!present.has(name)) await this.pool.query(`ALTER TABLE records ADD COLUMN ${name} ${definition}`);
+    })().catch(e => { this.ready = null; throw e; });
+    await this.ready; return this.pool;
+  }
   async getConfig() { const [r] = await (await this.db()).query("SELECT v FROM app_config WHERE k='main'"); return r[0] ? (typeof r[0].v === 'string' ? JSON.parse(r[0].v) : r[0].v) : {}; }
   async setConfig(c) { await (await this.db()).query("INSERT INTO app_config(k,v) VALUES('main',?) ON DUPLICATE KEY UPDATE v=VALUES(v)", [JSON.stringify(c)]); }
   async createAdmin(u, h) { const db = await this.db(); await db.query('DELETE FROM admins'); await db.query('INSERT INTO admins VALUES(?,?,?)', [randomUUID(), u, h]); }
   async findAdmin(u) { const [r] = await (await this.db()).query('SELECT username, password_hash AS passwordHash FROM admins WHERE username=?', [u]); return r[0] || null; }
-  async listRecords() { const [r] = await (await this.db()).query('SELECT id,title,author,kind FROM records ORDER BY title'); return r; }
-  async addRecord(r, gen) { if (gen !== undefined && gen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' }); const rec = { id: randomUUID(), ...r }; await (await this.db()).query('INSERT INTO records VALUES(?,?,?,?)', [rec.id, rec.title, rec.author, rec.kind]); return rec; }
+  async listRecords() { const [r] = await (await this.db()).query('SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies FROM records ORDER BY title'); return r; }
+  async addRecord(r, gen) { if (gen !== undefined && gen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' }); const rec = { id: randomUUID(), copies: 1, ...r }; await (await this.db()).query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [rec.id, rec.title, rec.author, rec.kind, rec.publisher || null, rec.year || null, rec.isbn || null, rec.classification || null, rec.copies]); return rec; }
+  async importRecords(rows, gen) { return this.serialize(async () => {
+    if (gen !== undefined && gen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' });
+    const db = await this.db(); const conn = await db.getConnection();
+    try { await conn.beginTransaction(); const [current] = await conn.query('SELECT title,author,isbn FROM records'); const keys = new Set(current.map(recordKey)); let inserted = 0; const skipped = [];
+      for (const input of rows) { const { _row, ...record } = input; const key = recordKey(record);
+        if (keys.has(key)) { skipped.push({ row: _row, reason: 'duplikat ISBN atau judul/pengarang' }); continue; }
+        await conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [randomUUID(), record.title, record.author, record.kind, record.publisher || null, record.year || null, record.isbn || null, record.classification || null, record.copies]);
+        keys.add(key); inserted++;
+      }
+      await conn.commit(); return { inserted, skipped };
+    } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+  }); }
   async install(config, username, passwordHash, demo) { const db = await this.db(); const conn = await db.getConnection();
     try { await conn.beginTransaction();
       const [r] = await conn.query("SELECT v FROM app_config WHERE k='main' FOR UPDATE");
@@ -74,7 +114,7 @@ export class MySqlStore {
       if (cur.installed) { await conn.rollback(); return false; }
       await conn.query('DELETE FROM admins'); await conn.query('DELETE FROM records');
       await conn.query('INSERT INTO admins VALUES(?,?,?)', [randomUUID(), username, passwordHash]);
-      await conn.query('INSERT INTO records VALUES(?,?,?,?)', [randomUUID(), demo.title, demo.author, demo.kind]);
+      await conn.query('INSERT INTO records (id,title,author,kind,copies) VALUES(?,?,?,?,?)', [randomUUID(), demo.title, demo.author, demo.kind, 1]);
       await conn.query("INSERT INTO app_config(k,v) VALUES('main',?) ON DUPLICATE KEY UPDATE v=VALUES(v)", [JSON.stringify(config)]);
       await conn.commit(); return true; } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); } }
   async exportAll() { const db = await this.db(); const [admins] = await db.query('SELECT id,username,password_hash AS passwordHash FROM admins');
@@ -85,7 +125,7 @@ export class MySqlStore {
       await conn.query("INSERT INTO app_config(k,v) VALUES('main',?) ON DUPLICATE KEY UPDATE v=VALUES(v)", [JSON.stringify(d.config)]);
       await conn.query('DELETE FROM admins'); await conn.query('DELETE FROM records');
       for (const a of d.admins) await conn.query('INSERT INTO admins VALUES(?,?,?)', [a.id, a.username, a.passwordHash]);
-      for (const r of d.records) await conn.query('INSERT INTO records VALUES(?,?,?,?)', [r.id, r.title, r.author, r.kind]);
+      for (const r of d.records) await conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies || 1]);
       await conn.commit(); this.generation++; } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); } }); }
 }
 export const makeStore = (env = process.env) => env.DATABASE_URL ? new MySqlStore(env.DATABASE_URL) : new FileStore(env.DATA_DIR || './data');

@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 import { mkdtemp } from 'node:fs/promises'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import { createApp } from '../src/app.js'; import { FileStore } from '../src/store.js';
+import { parseCsv, normalizeBook } from '../src/book-import.js';
 const form = o => ({ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o) });
 test('install lock, login, backup restore to clean instance', async () => {
   const dir1 = await mkdtemp(join(tmpdir(), 'lib1-')), dir2 = await mkdtemp(join(tmpdir(), 'lib2-'));
@@ -74,6 +75,39 @@ test('stale generation restore rejected', async () => {
   await store.importAll(backup, 0);
   await expect(store.importAll(backup, 0)).rejects.toThrow('stale generation');
   expect(store.generation).toBe(1);
+});
+
+test('CSV parser handles quotes, validation, admin import, duplicates, catalog and backup', async () => {
+  const parsed = parseCsv('\uFEFFjudul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar\r\n"Buku, Koma","Nama ""Penulis""",Penerbit Uji,2024,9786021234563,899.221,2\r\n');
+  expect(parsed).toHaveLength(1); expect(parsed[0].judul).toBe('Buku, Koma'); expect(parsed[0].pengarang).toBe('Nama "Penulis"');
+  expect(normalizeBook(parsed[0], 2).record).toMatchObject({ title: 'Buku, Koma', author: 'Nama "Penulis"', year: 2024, copies: 2, isbn: '9786021234563' });
+  expect(normalizeBook({ judul: '', pengarang: 'X' }, 3).error.reason).toContain('judul');
+  expect(normalizeBook({ judul: 'X', pengarang: 'Y', tahun: 'abc' }, 4).error.reason).toContain('tahun');
+
+  const dir = await mkdtemp(join(tmpdir(), 'lib-import-')); const app = createApp(new FileStore(dir), { BOOTSTRAP_SECRET: 'import-secret' });
+  await app.request('/install', form({ libraryName: 'Perpus Import', profile: 'school', adminName: 'Admin Import', username: 'admin', password: 'password123', password2: 'password123', bootstrap: 'import-secret' }));
+  expect((await app.request('/api/books/import', { method: 'POST', headers: { 'content-type': 'text/csv' }, body: 'judul,pengarang\nTanpa Login,Anonim' })).status).toBe(401);
+  const login = await app.request('/login', form({ username: 'admin', password: 'password123' })); const cookie = login.headers.get('set-cookie').split(';')[0];
+  const csv = 'judul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar\nJejak Rempah Nusantara,Rahma Pratiwi,Pustaka Bahari,2023,9786029876543,959.8,4\nBaris Salah,,Penerbit,2020,9786020000000,800,1\nJejak Rempah Nusantara,Rahma Pratiwi,Pustaka Bahari,2023,9786029876543,959.8,4';
+  const imported = await app.request('/api/books/import', { method: 'POST', headers: { cookie, 'content-type': 'text/csv' }, body: csv });
+  expect(imported.status).toBe(200); expect(await imported.json()).toMatchObject({ total: 3, valid: 2, inserted: 1, skipped: 1, errors: 1 });
+  const catalog = await (await app.request('/katalog?q=Rempah', { headers: { cookie } })).text();
+  expect(catalog).toContain('Jejak Rempah Nusantara'); expect(catalog).toContain('Pustaka Bahari'); expect(catalog).toContain('9786029876543'); expect(catalog).toContain('4 eksemplar');
+  const backup = await (await app.request('/api/backup', { headers: { cookie } })).json(); const book = backup.data.records.find(r => r.title === 'Jejak Rempah Nusantara');
+  expect(book).toMatchObject({ author: 'Rahma Pratiwi', publisher: 'Pustaka Bahari', year: 2023, isbn: '9786029876543', classification: '959.8', copies: 4, kind: 'book' });
+  const restoredStore = new FileStore(await mkdtemp(join(tmpdir(), 'lib-import-restore-'))); await restoredStore.importAll(backup.data, 0);
+  expect((await restoredStore.listRecords()).find(r => r.title === 'Jejak Rempah Nusantara')).toMatchObject({ publisher: 'Pustaka Bahari', year: 2023, isbn: '9786029876543', classification: '959.8', copies: 4 });
+  const seeded = await app.request('/api/books/seed', { method: 'POST', headers: { cookie } }); expect((await seeded.json()).inserted).toBe(20);
+  const seededAgain = await app.request('/api/books/seed', { method: 'POST', headers: { cookie } }); expect(await seededAgain.json()).toMatchObject({ inserted: 0, skipped: 20 });
+});
+
+test('JSON book import validates rows and accepts books wrapper', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lib-json-import-')); const app = createApp(new FileStore(dir), {});
+  await app.request('/install', form({ libraryName: 'Perpus JSON', profile: 'small', adminName: 'Admin', username: 'admin', password: 'password123', password2: 'password123' }));
+  const login = await app.request('/login', form({ username: 'admin', password: 'password123' })); const cookie = login.headers.get('set-cookie').split(';')[0];
+  const response = await app.request('/api/books/import', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ books: [{ judul: 'Arsitektur Tropis Indonesia', pengarang: 'Budi Pranoto', penerbit: 'Nusa Ilmu', tahun: 2022, isbn: '9786231234568', klasifikasi: '720.9598', eksemplar: 2 }] }) });
+  expect(response.status).toBe(200); expect(await response.json()).toMatchObject({ inserted: 1, errors: 0 });
+  expect((await (await app.request('/katalog?q=Arsitektur', { headers: { cookie } })).text())).toContain('Arsitektur Tropis Indonesia');
 });
 
 test('PustakaKu UI routes guarded and render', async () => {
