@@ -46,6 +46,28 @@ const authenticatedJson = (cookie, body) => ({
   headers: { cookie, 'content-type': 'application/json' },
   body: JSON.stringify(body)
 });
+const workflowRunCommands = source => {
+  const lines = String(source).split(/\r?\n/); const commands = [];
+  for (let index = 0; index < lines.length; index++) {
+    const match = lines[index].match(/^(\s*)(?:-\s*)?run:\s*(.*?)\s*$/);
+    if (!match) continue;
+    if (!['|', '|-', '|+', '>', '>-', '>+'].includes(match[2])) { commands.push(match[2]); continue; }
+    const parentIndent = match[1].length; const block = [];
+    while (index + 1 < lines.length) {
+      const next = lines[index + 1]; const indent = next.match(/^\s*/)[0].length;
+      if (next.trim() && indent <= parentIndent) break;
+      index++; block.push(next.slice(Math.min(next.length, parentIndent + 2)));
+    }
+    commands.push(block.join(match[2].startsWith('>') ? ' ' : '\n').trim());
+  }
+  return commands;
+};
+const workflowGuardPasses = source => {
+  const commands = workflowRunCommands(source);
+  const exact = expected => commands.filter(command => command === expected).length === 1;
+  return exact('bun test') && exact('for file in src/*.js; do node --check "$file"; done')
+    && !commands.some(command => /\bbun\s+test\s*\|\|\s*true\b/.test(command) || /(?:^|\s)-?run\s+node\s+--check\s+src\/\*\.js\b/.test(command) || /\bnode\s+--check\s+src\/\*\.js\b/.test(command));
+};
 
 // These focused tests preserve fixes for bugs that have previously regressed.
 test('installer accepts sparse optional fields and persists safe defaults', async () => {
@@ -80,15 +102,17 @@ test('book import deduplicates normalized ISBN and title-author keys', async () 
     { judul: '  Tanpa   ISBN ', pengarang: ' Penulis   Sama ' },
     { judul: 'tanpa isbn', pengarang: 'PENULIS SAMA' },
     { judul: 'Kunci Duplikat Tanpa Pengarang' },
-    { judul: 'Kunci Duplikat Tanpa Pengarang' }
+    { judul: 'Kunci Duplikat Tanpa Pengarang' },
+    { judul: 'Judul Sama Penulis Berbeda', pengarang: 'Penulis Pertama' },
+    { judul: 'Judul Sama Penulis Berbeda', pengarang: 'Penulis Kedua' }
   ];
 
   const response = await app.request('/api/books/import', authenticatedJson(cookie, books));
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
-    total: 6,
-    valid: 4,
-    inserted: 2,
+    total: 8,
+    valid: 6,
+    inserted: 4,
     skipped: 2,
     errors: 2,
     details: {
@@ -100,9 +124,10 @@ test('book import deduplicates normalized ISBN and title-author keys', async () 
     }
   });
   const records = await store.listRecords();
-  expect(records).toHaveLength(3); // installer demo + two unique imports
+  expect(records).toHaveLength(5); // installer demo + four unique imports
   expect(records.filter(record => record.isbn === '9786021234563')).toHaveLength(1);
   expect(records.filter(record => record.title.toLowerCase() === 'tanpa isbn')).toHaveLength(1);
+  expect(records.filter(record => record.title === 'Judul Sama Penulis Berbeda').map(record => record.author).sort()).toEqual(['Penulis Kedua', 'Penulis Pertama']);
 });
 
 test('backup restore preserves full book metadata and profile after reopening', async () => {
@@ -140,61 +165,71 @@ test('backup restore preserves full book metadata and profile after reopening', 
   });
 });
 
-test('Node smoke child removes inherited DATABASE_URL and stays on loopback FileStore', async () => {
-  const dataDir = await makeTempDir('pk-regression-node-');
-  const inheritedEnv = { ...process.env, DATABASE_URL: 'mysql://must-not-be-inherited.invalid/regression' };
-  const childEnv = {
-    ...inheritedEnv,
-    PORT: '0',
-    HOST: '127.0.0.1',
-    DATA_DIR: dataDir,
-    REGRESSION_EXPECTED_DATA_DIR: dataDir
-  };
-  delete childEnv.DATABASE_URL;
-  expect(inheritedEnv.DATABASE_URL).toContain('must-not-be-inherited.invalid');
-  expect(childEnv.DATABASE_URL).toBeUndefined();
+test('Node smoke isolates two DATA_DIR states and serves both health responses on loopback', async () => {
+  const emptyDir = await makeTempDir('pk-regression-node-empty-');
+  const installedDir = await makeTempDir('pk-regression-node-installed-');
+  const installedApp = createApp(new FileStore(installedDir), {});
+  expect((await installedApp.request('/install', form(sparseInstall()))).status).toBe(302);
 
-  const environmentProbe = `
-    if (Object.hasOwn(process.env, 'DATABASE_URL')) throw new Error('DATABASE_URL leaked to smoke child');
-    if (process.env.HOST !== '127.0.0.1' || process.env.PORT !== '0') throw new Error('smoke child is not loopback/ephemeral');
-    if (process.env.DATA_DIR !== process.env.REGRESSION_EXPECTED_DATA_DIR) throw new Error('smoke child DATA_DIR mismatch');
-    await import('./src/server.js');
-  `;
-  const child = spawn('node', ['--input-type=module', '--eval', environmentProbe], {
-    cwd: repoRoot,
-    env: childEnv,
-    stdio: ['ignore', 'pipe', 'pipe']
-  });
-  let stdout = ''; let stderr = ''; let exitResult;
-  child.stdout.on('data', chunk => { stdout += chunk; });
-  child.stderr.on('data', chunk => { stderr += chunk; });
-  const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const runSmoke = async (dataDir, expectedInstalled) => {
+    const inheritedEnv = { ...process.env, DATABASE_URL: 'mysql://must-not-be-inherited.invalid/regression' };
+    const childEnv = {
+      ...inheritedEnv,
+      PORT: '0',
+      HOST: '127.0.0.1',
+      DATA_DIR: dataDir,
+      REGRESSION_EXPECTED_DATA_DIR: dataDir
+    };
+    delete childEnv.DATABASE_URL;
+    expect(inheritedEnv.DATABASE_URL).toContain('must-not-be-inherited.invalid');
+    expect(childEnv.DATABASE_URL).toBeUndefined();
 
-  try {
-    const deadline = Date.now() + 4000;
-    let port;
-    while (!port && Date.now() < deadline) {
-      const listening = stdout.match(/node listening ([^:\s]+):(\d+)/);
-      if (listening) {
-        expect(listening[1]).toBe('127.0.0.1');
-        port = Number(listening[2]);
+    const environmentProbe = `
+      if (Object.hasOwn(process.env, 'DATABASE_URL')) throw new Error('DATABASE_URL leaked to smoke child');
+      if (process.env.HOST !== '127.0.0.1' || process.env.PORT !== '0') throw new Error('smoke child is not loopback/ephemeral');
+      if (process.env.DATA_DIR !== process.env.REGRESSION_EXPECTED_DATA_DIR) throw new Error('smoke child DATA_DIR mismatch');
+      await import('./src/server.js');
+    `;
+    const child = spawn('node', ['--input-type=module', '--eval', environmentProbe], {
+      cwd: repoRoot,
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let stdout = ''; let stderr = ''; let exitResult;
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+
+    try {
+      const deadline = Date.now() + 4000;
+      let port;
+      while (!port && Date.now() < deadline) {
+        const listening = stdout.match(/node listening ([^:\s]+):(\d+)/);
+        if (listening) {
+          expect(listening[1]).toBe('127.0.0.1');
+          port = Number(listening[2]);
+        }
+        if (port) break;
+        const earlyExit = await Promise.race([exited.then(value => ({ value })), Bun.sleep(20).then(() => null)]);
+        if (earlyExit) throw new Error(`isolated Node child exited early: ${JSON.stringify(earlyExit.value)} ${stderr}`);
       }
-      if (port) break;
-      const earlyExit = await Promise.race([exited.then(value => ({ value })), Bun.sleep(20).then(() => null)]);
-      if (earlyExit) throw new Error(`isolated Node child exited early: ${JSON.stringify(earlyExit.value)} ${stderr}`);
+      expect(port).toBeGreaterThan(0);
+      const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) });
+      expect(health.status).toBe(200);
+      expect(await health.json()).toEqual({ ok: true, installed: expectedInstalled, runtime: 'node' });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      exitResult = await Promise.race([exited, Bun.sleep(2000).then(() => null)]);
+      if (!exitResult) {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        exitResult = await exited;
+      }
     }
-    expect(port).toBeGreaterThan(0);
-    const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) });
-    expect(await health.json()).toEqual({ ok: true, installed: false, runtime: 'node' });
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    exitResult = await Promise.race([exited, Bun.sleep(2000).then(() => null)]);
-    if (!exitResult) {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      exitResult = await exited;
-    }
-  }
-  expect(exitResult.signal).toBe('SIGTERM');
+    expect(exitResult.signal).toBe('SIGTERM');
+  };
+
+  await runSmoke(emptyDir, false);
+  await runSmoke(installedDir, true);
 });
 
 test('records API rejects malformed titles with 400 and does not mutate storage', async () => {
@@ -208,8 +243,20 @@ test('records API rejects malformed titles with 400 and does not mutate storage'
   expect(await store.exportAll()).toEqual(before);
 });
 
-test('CI, contributor guide, and ADRs keep the per-file Node syntax check in sync', async () => {
-  const command = 'for file in src/*.js; do node --check "$file"; done';
+test('CI guard exactly accepts inline/block commands and rejects bypass fixtures', async () => {
+  const bunCommand = 'bun test';
+  const nodeCommand = 'for file in src/*.js; do node --check "$file"; done';
+  const positiveInline = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}`;
+  const positiveBlock = `steps:\n  - run: |\n      ${bunCommand}\n  - run: |\n      ${nodeCommand}`;
+  const negativeBunBypass = `steps:\n  - run: ${bunCommand} || true\n  - run: ${nodeCommand}`;
+  const negativeNodeGlob = `steps:\n  - run: ${bunCommand}\n  - run: node --check src/*.js`;
+  const negativeDashRunNodeGlob = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n  - run: -run node --check src/*.js`;
+  expect(workflowGuardPasses(positiveInline)).toBe(true);
+  expect(workflowGuardPasses(positiveBlock)).toBe(true);
+  expect(workflowGuardPasses(negativeBunBypass)).toBe(false);
+  expect(workflowGuardPasses(negativeNodeGlob)).toBe(false);
+  expect(workflowGuardPasses(negativeDashRunNodeGlob)).toBe(false);
+
   const adrDir = join(repoRoot, 'docs/adr');
   const adrFiles = (await readdir(adrDir)).filter(name => /^\d{4}-.+\.md$/.test(name));
   const [workflow, contributing, ...adrs] = await Promise.all([
@@ -218,18 +265,15 @@ test('CI, contributor guide, and ADRs keep the per-file Node syntax check in syn
     ...adrFiles.map(name => readFile(join(adrDir, name), 'utf8'))
   ]);
 
-  const workflowCommands = workflow.split(/\r?\n/)
-    .map(line => line.match(/^\s*run:\s*(.+?)\s*$/)?.[1])
-    .filter(Boolean);
-  expect(workflowCommands.filter(value => value === command)).toEqual([command]);
-  expect(workflowCommands).not.toContain('node --check src/*.js');
-  expect(contributing).toContain(command);
+  expect(workflowGuardPasses(workflow)).toBe(true);
+  expect(workflowRunCommands(workflow).filter(command => command === bunCommand)).toEqual([bunCommand]);
+  expect(workflowRunCommands(workflow).filter(command => command === nodeCommand)).toEqual([nodeCommand]);
+  expect(contributing).toContain(nodeCommand);
   expect(contributing).not.toContain('node --check src/*.js');
   const nodeCheckAdrs = adrs.map((contents, index) => [adrFiles[index], contents]).filter(([, contents]) => contents.includes('node --check'));
   expect(nodeCheckAdrs.length).toBeGreaterThan(0);
   for (const [name, contents] of nodeCheckAdrs) {
-    expect(contents, name).toContain(command);
+    expect(contents, name).toContain(nodeCommand);
     expect(contents, `${name} must not use Node's non-portable glob argument`).not.toContain('node --check src/*.js');
   }
-  expect(workflow).toContain('run: bun test');
 });
