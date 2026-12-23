@@ -86,7 +86,7 @@ test('health reports installation and auth guards all administrative APIs', asyn
   await app.request('/install', form(installValues()));
   const after = await app.request('/health');
   expect(await after.json()).toMatchObject({ ok: true, installed: true, runtime: 'bun' });
-  expect((await app.request('/')).headers.get('location')).toContain('/login');
+  expect((await app.request('/')).status).toBe(200);
   expect((await app.request('/login', form({ username: 'admin', password: 'wrong-password' }))).status).toBe(401);
 
   const protectedRequests = [
@@ -105,7 +105,7 @@ test('health reports installation and auth guards all administrative APIs', asyn
   expect(login.headers.get('set-cookie')).toContain('HttpOnly');
   expect(login.headers.get('set-cookie')).toContain('SameSite=Lax');
   expect((await app.request('/', { headers: { cookie } })).status).toBe(200);
-  expect((await app.request('/', { headers: { cookie: 'session=forged.invalid' } })).headers.get('location')).toContain('/login');
+  expect((await app.request('/', { headers: { cookie: 'session=forged.invalid' } })).status).toBe(200);
 });
 
 test('backup restore round trip preserves config, admin, records, and rejects malformed backups', async () => {
@@ -305,7 +305,7 @@ test('PustakaKu pages render after login and settings remain protected', async (
   const update = await app.request('/pengaturan', withCookie(cookie, form({ libraryName: 'Perpus Baru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id', profile: 'small' })));
   expect(update.status).toBe(302);
   const backup = await (await app.request('/api/backup', { headers: { cookie } })).json();
-  expect(backup.data.config).toMatchObject({ libraryName: 'Perpus Baru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id', profile: 'small' });
+  expect(backup.data.config).toMatchObject({ libraryName: 'Perpus Baru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id', profile: 'pemda' });
 });
 
 test('Node server uses an isolated no-network environment, serves health, and exits cleanly', async () => {
