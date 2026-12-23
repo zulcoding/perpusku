@@ -1,9 +1,12 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { hashPw, verifyPw, makeStore, PROFILES, validateBackup } from './store.js';
+import { circulationRevision, hashPw, verifyPw, makeStore, PROFILES, validateBackup } from './store.js';
 import { parseImport, normalizeBook, SAMPLE_BOOKS, IMPORT_LIMIT_BYTES, IMPORT_CHUNK_SIZE } from './book-import.js';
+import { copiesOf, isActive, LOAN_DAYS } from './circulation.js';
+import { CIRCULATION_CSS, copiesView, dateLabel, esc, landingView } from './circulation-ui.js';
+import { registerCirculationRoutes } from './circulation-routes.js';
 
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const PROFILE_LOCKED = 'Jenis perpustakaan terkunci. Gunakan Reset Jenis Perpustakaan di Pengaturan untuk mengubahnya.';
 const STALE_CONFIG = 'Pengaturan telah berubah karena pemulihan atau reset jenis. Muat ulang halaman dan coba lagi.';
 const PROFILE_LABEL = { pemda: 'Pemda / Dinas', school: 'Sekolah', small: 'Kecil / Desa' };
@@ -23,27 +26,6 @@ const DEMO_OVERDUE = [
   { name: 'Sari Wulandari', title: 'Bumi Manusia', due: '13 Jan 2026', days: 3, fine: 'Rp 3.000' },
   { name: 'Andi Pratama', title: 'Atomic Habits', due: '14 Jan 2026', days: 2, fine: 'Rp 2.000' },
   { name: 'Hendra Gunawan', title: 'Harry Potter dan Batu Bertuah', due: '10 Jan 2026', days: 7, fine: 'Rp 7.000' }
-];
-const DEMO_LOANS = [
-  { name: 'Rina Amelia', title: 'Atomic Habits', member: 'AG-101', date: '17 Jan 2026', due: '31 Jan 2026', status: 'Dipinjam' },
-  { name: 'Dewi Lestari', title: 'Laskar Pelangi', member: 'AG-103', date: '17 Jan 2026', due: '31 Jan 2026', status: 'Dipinjam' },
-  { name: 'Rizky Ramadhan', title: 'Negeri 5 Menara', member: 'AG-107', date: '16 Jan 2026', due: '30 Jan 2026', status: 'Dipinjam' },
-  { name: 'Fitri Handayani', title: 'Filosofi Teras', member: 'AG-112', date: '16 Jan 2026', due: '30 Jan 2026', status: 'Dipinjam' }
-];
-const DEMO_BOOKS = [
-  { code: '9789792225872', title: 'Laskar Pelangi', author: 'Andrea Hirata', cat: 'Fiksi', shelf: 'A-01', stock: '8 dari 12', color: '#7c5e43', year: 2005 },
-  { code: '9789799731364', title: 'Bumi Manusia', author: 'Pramoedya Ananta Toer', cat: 'Fiksi', shelf: 'A-02', stock: '5 dari 9', color: '#57534e', year: 1980 },
-  { code: '9786024244163', title: 'Sapiens: Riwayat Singkat Umat Manusia', author: 'Yuval Noah Harari', cat: 'Sejarah', shelf: 'B-01', stock: '6 dari 10', color: '#8a6414', year: 2016 },
-  { code: '9786020633173', title: 'Atomic Habits', author: 'James Clear', cat: 'Pengembangan Diri', shelf: 'C-01', stock: '9 dari 15', color: '#1c1917', year: 2019 },
-  { code: '9786025107287', title: 'Dilan: Dia yang Tak Pernah Memenuhi Janji', author: 'Pidi Baiq', cat: 'Fiksi', shelf: 'A-03', stock: '3 dari 11', color: '#9b3b2e', year: 2019 },
-  { code: '9786024125189', title: 'Filosofi Teras', author: 'Henry Manampiring', cat: 'Filsafat', shelf: 'C-02', stock: '6 dari 8', color: '#5a6c7d', year: 2018 }
-];
-const DEMO_MEMBERS = [
-  { id: '2024-001', name: 'Budi Santoso', type: 'ASN', phone: '0812-3456-7890', joined: '12 Jan 2024', loans: 2, status: 'Aktif' },
-  { id: '2024-014', name: 'Siti Rahayu', type: 'Siswa', phone: '0821-9876-5432', joined: '03 Feb 2024', loans: 3, status: 'Aktif' },
-  { id: '2024-027', name: 'Agus Wijaya', type: 'Masyarakat Umum', phone: '0813-2222-1111', joined: '18 Mar 2024', loans: 1, status: 'Aktif' },
-  { id: '2024-033', name: 'Dewi Lestari', type: 'Warga', phone: '0857-3333-4444', joined: '22 Mar 2024', loans: 2, status: 'Aktif' },
-  { id: '2025-002', name: 'Rizky Pratama', type: 'Siswa', phone: '0896-5555-6666', joined: '07 Jan 2025', loans: 4, status: 'Terlambat' }
 ];
 const DEMO_CATEGORIES = [['Fiksi', 412], ['Non-Fiksi', 318], ['Referensi', 204], ['Anak', 189], ['Majalah', 124]];
 
@@ -86,8 +68,8 @@ table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;colo
 @media(max-width:900px){.sidebar{width:220px;flex-basis:220px}.app-main{margin-left:220px;width:calc(100% - 220px)}.topbar,.content{padding-left:22px;padding-right:22px}.grid2,.grid-wide,.setting-grid{grid-template-columns:1fr}.installer{grid-template-columns:1fr}.install-aside{display:none}.bookgrid{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:700px){.sidebar{display:none}.app-main{margin:0;width:100%}.topbar{height:72px;padding:0 16px}.topbar h1{font-size:18px}.topbar p,.top-actions .avatar{display:none}.content{padding:20px 14px 95px}.page-intro{align-items:flex-start;flex-direction:column}.page-intro h2{font-size:22px}.cards{grid-template-columns:1fr 1fr;gap:10px}.card{padding:17px}.stat .num{font-size:24px}.quick-banner{align-items:flex-start;flex-wrap:wrap}.quick-banner .btn{margin-left:0;width:100%}.bottomnav{display:grid;grid-template-columns:repeat(6,1fr);position:fixed;bottom:0;left:0;right:0;background:color-mix(in srgb,var(--surface) 96%,transparent);border-top:1px solid var(--border);z-index:30;padding:7px 4px max(7px,env(safe-area-inset-bottom));backdrop-filter:blur(12px)}.bottomnav a{display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--muted);font-size:9px;font-weight:800;padding:4px 0}.bottomnav a .icon{width:18px;height:18px}.bottomnav a.active{color:var(--text)}.bottomnav a.active .bottom-icon{background:var(--text);color:var(--bg)}.bottom-icon{width:38px;height:27px;border-radius:99px;display:grid;place-items:center}.bookgrid{grid-template-columns:1fr 1fr;gap:10px}.toolbar{flex-wrap:wrap}.toolbar .search{flex-basis:100%}.toolbar select{flex:1;min-width:0}.install-page{padding:0;display:block}.installer{min-height:100vh;border:0;border-radius:0}.install-main{padding:24px 18px}.steps{gap:5px}.step-wrap span{display:none}.form-grid{grid-template-columns:1fr}.install-actions{flex-direction:column-reverse}.install-actions button{width:100%}.login-wrap{grid-template-columns:1fr}.login-art{display:none}.table-wrap table{min-width:690px}.shortcuts{flex-wrap:wrap}.bar-row{grid-template-columns:80px 1fr 35px}}
 `;
-const THEME_JS = `<script>document.documentElement.dataset.theme=localStorage.getItem('pk-theme')||'light';function pkTheme(){const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;localStorage.setItem('pk-theme',t)}</script>`;
-const shell = (title, body) => `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#1c1917"><title>${esc(title)} — PustakaKu</title><style>${CSS}</style>${THEME_JS}</head><body>${body}</body></html>`;
+const THEME_JS = `<script>try{document.documentElement.dataset.theme=localStorage.getItem('pk-theme')||'light'}catch{}function pkTheme(){const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;try{localStorage.setItem('pk-theme',t)}catch{}}</script>`;
+const shell = (title, body) => `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#1c1917"><title>${esc(title)} — PustakaKu</title><style>${CSS}${CIRCULATION_CSS}</style>${THEME_JS}</head><body>${body}</body></html>`;
 const NAV = [
   ['/', 'Dashboard', 'Beranda', 'dashboard'], ['/sirkulasi', 'Sirkulasi', 'Sirkulasi', 'scan'], ['/katalog', 'Katalog & OPAC', 'Katalog', 'book'],
   ['/anggota', 'Anggota', 'Anggota', 'users'], ['/laporan', 'Laporan', 'Laporan', 'report'], ['/pengaturan', 'Pengaturan & Profil', 'Atur', 'settings']
@@ -112,22 +94,22 @@ export function createApp(store = makeStore(), env = process.env) {
   const app = new Hono();
   app.onError((e, c) => c.json({ ok: false, error: 'storage error' }, 500));
   const sign = (secret, v) => createHmac('sha256', secret).update(v).digest('hex');
-  async function sessionUser(c, cfg) {
-    cfg ??= await store.getConfig(); if (!cfg.installed) return null;
-    const m = (c.req.header('cookie') || '').match(/(?:^|;\s*)session=([^;]+)/); if (!m) return null;
-    let token;
-    try { token = decodeURIComponent(m[1]); } catch { return null; }
-    const parts = token.match(/^([\w-]+)\.([a-f0-9]{64})$/); if (!parts) return null;
-    const [, enc, sig] = parts;
-    const user = Buffer.from(enc, 'base64url').toString(); const expect = sign(cfg.appSecret, user);
-    return timingSafeEqual(Buffer.from(sig), Buffer.from(expect)) ? user : null;
+  const matchesSignature = (sig, expect) => typeof sig === 'string' && /^[a-f0-9]{64}$/.test(sig) && timingSafeEqual(Buffer.from(sig), Buffer.from(expect));
+  function userForConfig(c, cfg) {
+    if (!cfg.installed) return null;
+    const [enc, sig, extra] = (getCookie(c, 'session') || '').split('.');
+    if (!enc || extra !== undefined || !/^[A-Za-z0-9_-]+$/.test(enc)) return null;
+    const user = Buffer.from(enc, 'base64url').toString();
+    return matchesSignature(sig, sign(cfg.appSecret, user)) ? user : null;
   }
+  async function sessionUser(c) { return userForConfig(c, await store.getConfig()); }
   async function guard(c) {
     const { config: cfg, gen } = await store.getConfigSnapshot();
     if (!cfg.installed) return { redirect: c.redirect('/install') };
-    const user = await sessionUser(c, cfg); if (!user) return { redirect: c.redirect('/login') };
+    const user = userForConfig(c, cfg); if (!user) return { redirect: c.redirect('/login') };
     return { cfg, user, gen };
   }
+  registerCirculationRoutes(app, { store, guard, layout, icon, sign, matchesSignature });
   app.get('/health', async c => { const cfg = await store.getConfig(); return c.json({ ok: true, installed: !!cfg.installed, runtime: typeof Bun !== 'undefined' ? 'bun' : 'node' }); });
   app.get('/install', async c => {
     const cfg = await store.getConfig();
@@ -166,37 +148,47 @@ export function createApp(store = makeStore(), env = process.env) {
   });
   app.get('/', async c => {
     c.header('Cache-Control', 'no-store');
-    const cfg = await store.getConfig(); if (!cfg.installed) return c.redirect('/install');
-    const user = await sessionUser(c, cfg);
-    if (!user) return c.html(shell(cfg.libraryName, `<main style="max-width:900px;margin:40px auto;padding:24px"><h1>${esc(cfg.libraryName)}</h1><p>${esc(PROFILE_LABEL[cfg.profile] || cfg.profile)}${cfg.address ? ` • ${esc(cfg.address)}` : ''}</p><p>Selamat datang di perpustakaan.</p><a class="btn primary" href="/login">Masuk Dashboard</a></main>`));
-    const records = await store.listRecords(); const greetingName = String(cfg.adminName || user).trim().split(/\s+/)[0];
-    return c.html(layout(cfg, user, '/', 'Dashboard', 'Ringkasan aktivitas perpustakaan hari ini', `${pageIntro(`Selamat datang, ${esc(greetingName)}`, 'Berikut ringkasan perpustakaan hari ini.', '<a class="btn primary" href="/sirkulasi">' + icon('scan') + ' Mulai Sirkulasi</a>')}
-    <div class="quick-banner"><span class="stat-icon">${icon('scan')}</span><span><strong>Scanner siap digunakan</strong><p>Pindai barcode dan layani peminjaman dalam hitungan detik.</p></span><a class="btn" href="/sirkulasi">Buka Sirkulasi ${icon('arrow')}</a></div>
-    <div class="cards"><div class="card stat"><span class="stat-icon">${icon('book')}</span><div class="num">${records.length}</div><div class="lbl">Total Koleksi</div><div class="sub">Data koleksi nyata</div></div><div class="card stat"><span class="stat-icon">${icon('users')}</span><div class="num">1.847</div><div class="lbl">Anggota Aktif ${demoTag}</div><div class="sub">+23 bulan ini</div></div><div class="card stat"><span class="stat-icon">${icon('scan')}</span><div class="num">47</div><div class="lbl">Peminjaman Hari Ini ${demoTag}</div><div class="sub">38 pengembalian</div></div><div class="card stat"><span class="stat-icon danger">${icon('alert')}</span><div class="num danger">18</div><div class="lbl">Terlambat ${demoTag}</div><div class="sub">Perlu pengingat hari ini</div></div></div>
-    <div class="grid-wide"><div class="card"><div class="section-head"><h3>Peringatan Keterlambatan ${demoTag}</h3><span class="badge danger">${DEMO_OVERDUE.length} buku</span></div><div class="overdue-list">${DEMO_OVERDUE.map(o => `<div class="overdue"><span class="book-icon">${icon('book')}</span><span class="overdue-info"><strong>${esc(o.title)}</strong><small>${esc(o.name)} • jatuh tempo ${o.due}</small></span><span class="badge danger">${o.days} hari</span></div>`).join('')}</div></div>
-    <div class="card"><div class="section-head"><h3>Peminjaman Terbaru ${demoTag}</h3><a href="/sirkulasi" class="muted" style="font-size:11px;font-weight:700">Lihat semua →</a></div><div class="table-wrap"><table><thead><tr><th>Buku / Anggota</th><th>Jatuh tempo</th><th>Status</th></tr></thead><tbody>${DEMO_LOANS.map(l => `<tr><td><strong>${esc(l.title)}</strong><small style="display:block;color:var(--muted)">${esc(l.name)}</small></td><td>${l.due}</td><td><span class="badge accent">${l.status}</span></td></tr>`).join('')}</tbody></table></div></div></div>`));
-  });
-  app.get('/sirkulasi', async c => {
-    const g = await guard(c); if (g.redirect) return g.redirect;
-    return c.html(layout(g.cfg, g.user, '/sirkulasi', 'Sirkulasi', 'Peminjaman & pengembalian buku', `${pageIntro('Sirkulasi', `Pindai barcode buku, lalu pilih anggota. Tekan / untuk fokus ke kolom pindai.`, '<span class="badge accent">Scanner siap</span>')}
-    <div class="grid-wide"><div class="card" id="scanCard"><div class="seg"><button class="active" id="tg-pinjam" onclick="pkMode('pinjam')">${icon('book')} Peminjaman</button><button id="tg-kembali" onclick="pkMode('kembali')">${icon('check')} Pengembalian</button></div><div class="scan-box"><span class="scan-icon">${icon('scan')}</span><h3 id="scanTitle">Pindai Barcode Buku</h3><p class="text2" style="font-size:12px">Arahkan scanner ke barcode, atau ketik nomor barcode lalu tekan Enter.</p><input class="scan-input" id="scan" placeholder="Pindai / ketik kode buku atau anggota…" autofocus><button class="btn accent" onclick="pkProcess()">${icon('scan')} Proses Pindai</button><p id="hasil" class="hint"></p><div class="chips" style="justify-content:center;margin-top:18px">${DEMO_BOOKS.slice(0, 4).map(b => `<button class="chip mono" onclick="pkFill('${b.code}')">${b.code}</button>`).join('')}</div><div class="shortcuts"><span><kbd>Enter</kbd> proses</span><span><kbd>/</kbd> fokus pindai</span><span><kbd>Esc</kbd> bersihkan</span></div></div></div>
-    <div><div class="card"><div class="section-head"><h3>Cari Anggota ${demoTag}</h3></div><div class="search">${icon('search')}<input placeholder="Nama atau nomor kartu"></div><div style="margin-top:12px">${DEMO_MEMBERS.slice(0,4).map(m => `<div class="member-cell" style="padding:10px 0;border-bottom:1px solid var(--border)"><span class="avatar">${initials(m.name)}</span><span><strong style="font-size:12px">${m.name}</strong><small>${m.id} • ${m.type}</small></span><span class="badge" style="margin-left:auto">${m.loans} pinjam</span></div>`).join('')}</div></div></div></div>
-    <div class="card" style="margin-top:18px"><div class="section-head"><h3>Aktivitas Hari Ini ${demoTag}</h3></div><div class="table-wrap"><table><thead><tr><th>Anggota</th><th>Buku</th><th>Tanggal pinjam</th><th>Jatuh tempo</th><th>Status</th></tr></thead><tbody>${DEMO_LOANS.map(l => `<tr><td>${esc(l.name)}<small style="display:block;color:var(--muted)">${l.member}</small></td><td><strong>${esc(l.title)}</strong></td><td>${l.date}</td><td>${l.due}</td><td><span class="badge accent">${l.status}</span></td></tr>`).join('')}</tbody></table></div></div>
-    <script>function pkMode(m){document.getElementById('tg-pinjam').className=m==='pinjam'?'active':'';document.getElementById('tg-kembali').className=m==='kembali'?'active':'';document.getElementById('scanTitle').textContent=m==='pinjam'?'Pindai Barcode Buku':'Pindai Barcode Pengembalian';document.getElementById('scan').focus()}function pkFill(v){document.getElementById('scan').value=v;pkProcess()}function pkProcess(){const s=document.getElementById('scan'),h=document.getElementById('hasil');h.textContent=s.value?'Barcode '+s.value+' ditemukan dalam data demo. Pilih anggota untuk melanjutkan.':'Pindai atau ketik barcode dulu.';s.focus()}document.addEventListener('keydown',e=>{const s=document.getElementById('scan');if(e.key==='/'&&document.activeElement!==s){e.preventDefault();s.focus()}if(e.key==='Escape'){s.value='';document.getElementById('hasil').textContent=''}if(e.key==='Enter'&&document.activeElement===s)pkProcess()})</script>`));
+    const cfg = await store.getConfig();
+    if (!cfg.installed) return c.redirect('/install');
+    const user = userForConfig(c, cfg);
+    if (!user) return c.html(shell(cfg.libraryName, landingView(cfg, { icon, profileLabel: PROFILE_LABEL[cfg.profile] })));
+    const { records, members, loans, revision } = await store.circulationSnapshot();
+    if (revision !== circulationRevision(cfg)) return c.redirect('/');
+    const greetingName = String(cfg.adminName || user).trim().split(/\s+/)[0];
+    const byBook = new Map(records.map(r => [r.id, r.title]));
+    const byMember = new Map(members.map(m => [m.id, m.name]));
+    const now = new Date().toISOString();
+    const today = dateLabel(now);
+    const active = loans.filter(isActive);
+    const overdue = active.filter(l => l.dueAt < now).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+    const recent = loans.sort((a, b) => b.loanedAt.localeCompare(a.loanedAt)).slice(0, 5);
+    const stats = [['book', records.length, 'Total Koleksi'], ['users', members.length, 'Anggota Terdaftar'], ['scan', loans.filter(l => dateLabel(l.loanedAt) === today).length, 'Peminjaman Hari Ini'], ['alert', overdue.length, 'Terlambat']];
+    return c.html(layout(cfg, user, '/', 'Dashboard', 'Ringkasan aktivitas perpustakaan hari ini', `${pageIntro(`Selamat datang, ${esc(greetingName)}`, 'Berikut ringkasan perpustakaan hari ini (WIB).')}
+    <div class="quick-banner"><span class="stat-icon">${icon('scan')}</span><span><strong>Meja sirkulasi</strong><p>Pindai kartu anggota dan barcode buku untuk mencatat transaksi.</p></span><a class="btn" href="/sirkulasi">Buka Sirkulasi ${icon('arrow')}</a></div>
+    <div class="cards">${stats.map(([symbol, n, label]) => `<div class="card stat"><span class="stat-icon">${icon(symbol)}</span><div class="num">${n}</div><div class="lbl">${label}</div></div>`).join('')}</div>
+    <div class="grid-wide desk-grid"><section class="card"><div class="section-head"><h3>Peringatan Keterlambatan</h3><span class="badge danger">${overdue.length} buku</span></div>${overdue.length ? `<div class="overdue-list">${overdue.slice(0, 5).map(l => `<div class="overdue"><span class="book-icon">${icon('book')}</span><span class="overdue-info"><strong>${esc(byBook.get(l.recordId))}</strong><small>${esc(byMember.get(l.memberId))} • jatuh tempo ${dateLabel(l.dueAt)}</small></span></div>`).join('')}</div>` : '<p class="text2">Tidak ada pinjaman terlambat.</p>'}</section>
+    <section class="card"><div class="section-head"><h3>Peminjaman Terbaru</h3><a href="/sirkulasi">Lihat semua →</a></div>${recent.length ? `<div class="table-wrap"><table><thead><tr><th>Buku / Anggota</th><th>Jatuh tempo</th><th>Status</th></tr></thead><tbody>${recent.map(l => `<tr><td><strong>${esc(byBook.get(l.recordId))}</strong><small class="row-meta">${esc(byMember.get(l.memberId))}</small></td><td>${dateLabel(l.dueAt)}</td><td><span class="badge ${isActive(l) ? 'accent' : ''}">${isActive(l) ? 'Dipinjam' : 'Dikembalikan'}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="text2">Belum ada peminjaman.</p>'}</section></div>`));
   });
   app.get('/katalog', async c => {
-    const g = await guard(c); if (g.redirect) return g.redirect; const qRaw = String(c.req.query('q') || ''); const q = qRaw.toLowerCase(); const records = await store.listRecords();
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const { records, loans, revision } = await store.circulationSnapshot();
+    if (revision !== circulationRevision(g.cfg)) return c.redirect('/katalog');
+    const qRaw = (c.req.query('q') || '').slice(0, 255); const q = qRaw.toLowerCase();
     const searchable = b => `${b.title} ${b.author} ${b.publisher || ''} ${b.isbn || ''} ${b.classification || ''}`.toLowerCase();
-    const real = records.filter(r => !q || searchable(r).includes(q)); const demo = DEMO_BOOKS.filter(b => !q || `${b.title} ${b.author} ${b.cat}`.toLowerCase().includes(q));
-    const book = (b, realRecord = false) => `<article class="card book-card"><div class="cover" style="background:${b.color || '#7c5e43'}"><small>${b.year || 'Koleksi'}</small><strong>${esc(b.title)}</strong></div><strong>${esc(b.title)}</strong><small>${esc(b.author)}</small><div class="chips" style="margin-top:9px"><span class="badge">${esc(b.classification || b.cat || b.kind || 'Buku')}</span>${realRecord && b.isbn ? `<span class="badge mono">${esc(b.isbn)}</span>` : !realRecord ? `<span class="badge">Rak ${b.shelf}</span>` : ''}</div>${realRecord && b.publisher ? `<small>${esc(b.publisher)}${b.year ? ` • ${b.year}` : ''}</small>` : ''}<div class="book-meta"><span class="badge accent">${realRecord ? `${b.copies || 1} eksemplar • Data nyata` : b.stock + ' tersedia'}</span>${!realRecord ? demoTag : ''}</div></article>`;
+    const real = records.filter(r => !q || searchable(r).includes(q));
+    const activeByBook = new Map();
+    for (const l of loans) if (isActive(l)) {
+      if (!activeByBook.has(l.recordId)) activeByBook.set(l.recordId, []);
+      activeByBook.get(l.recordId).push(l);
+    }
+    const book = b => {
+      const active = activeByBook.get(b.id) || [];
+      return `<article class="card book-card"><div class="cover" style="background:#7c5e43"><small>${b.year || 'Koleksi'}</small><strong>${esc(b.title)}</strong></div><strong>${esc(b.title)}</strong><small>${esc(b.author)}</small><div class="chips" style="margin-top:9px"><span class="badge">${esc(b.classification || b.kind)}</span>${b.isbn ? `<span class="badge mono">${esc(b.isbn)}</span>` : ''}</div>${b.publisher ? `<small>${esc(b.publisher)}${b.year ? ` • ${b.year}` : ''}</small>` : ''}${b.kind === 'book' ? `<div class="book-meta"><span class="badge accent">${copiesOf(b) - active.length} dari ${copiesOf(b)} tersedia</span></div>${copiesView(b, active)}` : ''}</article>`;
+    };
     const importedParam = c.req.query('imported'); const imported = Number(importedParam); const skipped = Number(c.req.query('skipped')); const errors = Number(c.req.query('errors'));
     const notice = importedParam !== undefined && Number.isFinite(imported) ? `<div class="notice"><strong>Impor selesai.</strong><div class="report-grid"><div class="report-num"><strong>${imported}</strong><small>Disisipkan</small></div><div class="report-num"><strong>${skipped || 0}</strong><small>Dilewati</small></div><div class="report-num"><strong>${errors || 0}</strong><small>Error validasi</small></div></div>${errors || skipped ? '<span>Baris duplikat atau tidak valid tidak disimpan.</span>' : '<span>Semua baris berhasil disimpan.</span>'}</div>` : '';
     const importPanel = `<details class="card" style="margin-bottom:18px"${c.req.query('import') === '1' ? ' open' : ''}><summary style="cursor:pointer;font-weight:800">Impor Buku CSV / JSON</summary><div class="grid2" style="margin-top:18px"><form class="upload-zone" method="post" action="/api/books/import?redirect=1" enctype="multipart/form-data"><h3>Unggah berkas</h3><p class="text2" style="font-size:12px;line-height:1.6">CSV: <span class="mono">judul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar</span>. JSON dapat berupa array atau objek <span class="mono">books</span>. Maks. 2 MB / 5.000 baris.</p><div class="field"><input type="file" name="file" accept=".csv,.json,text/csv,application/json" required></div><button class="primary">${icon('download')} Unggah &amp; Impor</button></form><form class="upload-zone" method="post" action="/api/books/seed?redirect=1"><h3>Data contoh Indonesia</h3><p class="text2" style="font-size:12px;line-height:1.6">Tambahkan 20 judul realistis Indonesia untuk mencoba katalog. Duplikat ISBN atau judul/pengarang otomatis dilewati.</p><button class="ghost">+ Tambahkan 20 Buku Contoh</button></form></div></details>`;
-    return c.html(layout(g.cfg, g.user, '/katalog', 'Katalog & OPAC', 'Cari dan telusuri koleksi buku', `${pageIntro('Katalog & OPAC', 'Cari buku untuk peminjam dan pengunjung.', '<a class="btn primary" href="/katalog?import=1">+ Impor Buku</a>')}${notice}${importPanel}<form method="get" class="toolbar"><div class="search">${icon('search')}<input name="q" value="${esc(qRaw)}" placeholder="Cari judul, pengarang, penerbit, ISBN, atau klasifikasi…"></div><select><option>Semua status</option><option>Tersedia</option><option>Sedang dipinjam semua</option></select><button class="primary">Cari</button></form><div class="chips" style="margin-bottom:18px"><span class="chip" style="background:var(--text);color:var(--bg)">Semua</span>${['Fiksi','Non-Fiksi','Sejarah','Pengembangan Diri','Filsafat'].map(x => `<span class="chip">${x}</span>`).join('')}</div><p class="hint" style="margin-bottom:14px">${real.length + demo.length} judul ditampilkan.</p><div class="bookgrid">${real.map(r => book(r, true)).join('')}${demo.map(b => book(b)).join('')}</div>${real.length + demo.length === 0 ? '<div class="card"><strong>Tidak ada buku yang cocok.</strong><p class="muted">Coba kata kunci lain.</p></div>' : ''}`));
-  });
-  app.get('/anggota', async c => {
-    const g = await guard(c); if (g.redirect) return g.redirect;
-    return c.html(layout(g.cfg, g.user, '/anggota', 'Anggota', 'Kelola data anggota perpustakaan', `${pageIntro('Anggota', `Kelola data anggota • jenis anggota menyesuaikan profil perpustakaan.`, '<button class="btn primary" onclick="document.getElementById(\'memberForm\').hidden=false">+ Tambah Anggota</button>')}<div class="card" id="memberForm" hidden style="margin-bottom:18px"><div class="section-head"><h3>Formulir Anggota Baru ${demoTag}</h3><button class="ghost" onclick="this.closest('.card').hidden=true">Batal</button></div><div class="form-grid"><div class="field"><label>Nama lengkap</label><input placeholder="Nama anggota"></div><div class="field"><label>Jenis anggota</label><select><option>ASN</option><option>Siswa</option><option>Masyarakat Umum</option></select></div><div class="field"><label>Nomor telepon</label><input placeholder="08xx"></div><div class="field"><label>Alamat</label><input placeholder="Alamat anggota"></div></div><button class="primary" onclick="alert('Mode demo: anggota belum disimpan ke backend.')">Simpan Anggota</button></div><div class="card"><div class="toolbar"><div class="search">${icon('search')}<input placeholder="Cari nama atau nomor kartu…"></div><select><option>Semua jenis</option><option>ASN</option><option>Siswa</option></select></div><div class="section-head"><h3>Daftar Anggota ${demoTag}</h3><span class="badge">${DEMO_MEMBERS.length} anggota</span></div><div class="table-wrap"><table><thead><tr><th>Anggota</th><th>No. Kartu</th><th>Jenis</th><th>Terdaftar</th><th>Sedang Pinjam</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${DEMO_MEMBERS.map(m => `<tr><td><div class="member-cell"><span class="avatar">${initials(m.name)}</span><span><strong>${esc(m.name)}</strong><small>${m.phone}</small></span></div></td><td class="mono">${m.id}</td><td><span class="badge">${m.type}</span></td><td>${m.joined}</td><td><strong>${m.loans} buku</strong></td><td><span class="badge ${m.status === 'Terlambat' ? 'danger' : 'accent'}">${m.status}</span></td><td><button class="ghost" style="font-size:10px;min-height:36px;padding:7px 10px">Kartu</button></td></tr>`).join('')}</tbody></table></div></div>`));
+    return c.html(layout(g.cfg, g.user, '/katalog', 'Katalog & OPAC', 'Cari dan telusuri koleksi buku', `${pageIntro('Katalog & OPAC', 'Cari judul dan lihat kode eksemplar untuk sirkulasi.', '<a class="btn primary" href="/katalog?import=1">+ Impor Buku</a>')}${notice}${importPanel}<form method="get" class="toolbar"><div class="search">${icon('search')}<input name="q" aria-label="Cari buku" value="${esc(qRaw)}" placeholder="Cari judul, pengarang, penerbit, ISBN, atau klasifikasi…"></div><button class="primary">Cari</button></form><p class="hint" style="margin-bottom:14px">${real.length} judul ditampilkan.</p><div class="bookgrid">${real.map(book).join('')}</div>${!real.length ? '<div class="card"><strong>Tidak ada buku yang cocok.</strong><p class="muted">Coba kata kunci lain.</p></div>' : ''}`));
   });
   app.get('/laporan', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect; const max = Math.max(...DEMO_CATEGORIES.map(x => x[1]));
@@ -205,12 +197,12 @@ export function createApp(store = makeStore(), env = process.env) {
   app.get('/pengaturan', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;
     return c.html(layout(g.cfg, g.user, '/pengaturan', 'Pengaturan & Profil', 'Data perpustakaan dan akun admin', `${pageIntro('Pengaturan & Profil', 'Ubah data perpustakaan dan lihat informasi akun admin.')}<div class="setting-grid"><div>
-    <form class="card" method="post" action="/pengaturan"><div class="section-head"><h3>Profil Perpustakaan</h3></div><div class="field"><label>Nama Perpustakaan</label><input name="libraryName" required maxlength="160" value="${esc(g.cfg.libraryName)}"></div><div class="field"><label>Alamat</label><input name="address" maxlength="240" value="${esc(g.cfg.address || '')}"></div><div class="form-grid"><div class="field"><label>Telepon</label><input name="phone" maxlength="60" value="${esc(g.cfg.phone || '')}"></div><div class="field"><label>Jam Operasional</label><input name="hours" maxlength="120" value="${esc(g.cfg.hours || '')}"></div></div><div class="field"><label>Email Perpustakaan</label><input name="email" type="email" maxlength="160" value="${esc(g.cfg.email || '')}"></div><button class="primary">Simpan Perubahan</button></form>
+    <form class="card" method="post" action="/pengaturan"><div class="section-head"><h3>Profil Perpustakaan</h3></div><p class="hint">Nama dan informasi kontak berikut ditampilkan di beranda publik.</p><div class="field"><label>Nama Perpustakaan</label><input name="libraryName" required maxlength="160" value="${esc(g.cfg.libraryName)}"></div><div class="field"><label>Alamat</label><input name="address" maxlength="240" value="${esc(g.cfg.address || '')}"></div><div class="form-grid"><div class="field"><label>Telepon</label><input name="phone" maxlength="60" value="${esc(g.cfg.phone || '')}"></div><div class="field"><label>Jam Operasional</label><input name="hours" maxlength="120" value="${esc(g.cfg.hours || '')}"></div></div><div class="field"><label>Email Perpustakaan</label><input name="email" type="email" maxlength="160" value="${esc(g.cfg.email || '')}"></div><button class="primary">Simpan Perubahan</button></form>
     <div class="card" style="margin-top:18px"><div class="section-head"><h3>Jenis Perpustakaan</h3></div><strong>${PROFILE_LABEL[g.cfg.profile]}</strong><p class="hint">${PROFILE_LOCKED} Pemulihan cadangan hanya menerima jenis yang sama.</p>
-    <details style="margin-top:18px"><summary>Reset Jenis Perpustakaan</summary><p class="text2">Reset hanya mengubah jenis. Koleksi, akun admin, dan pengaturan lainnya tetap tersimpan.</p>
+    <details style="margin-top:18px"><summary>Reset Jenis Perpustakaan</summary><p class="text2">Reset hanya mengubah jenis. Koleksi, anggota, riwayat pinjaman, akun admin, dan pengaturan lainnya tetap tersimpan.</p>
     <form method="post" action="/pengaturan/reset-jenis"><div class="field"><label for="newProfile">Jenis baru</label><select id="newProfile" name="newProfile" required><option value="" selected disabled>Pilih jenis baru</option>${PROFILES.filter(p => p !== g.cfg.profile).map(p => `<option value="${p}">${PROFILE_LABEL[p]}</option>`).join('')}</select></div>
     <div class="field"><label for="resetPassword">Kata sandi admin saat ini</label><input id="resetPassword" name="password" type="password" autocomplete="current-password" required></div><div class="field"><label class="confirm-reset"><input type="checkbox" name="confirm" value="yes" required> Saya mengonfirmasi perubahan jenis perpustakaan.</label></div><button class="primary">Reset Jenis Perpustakaan</button></form></details></div></div>
-    <div><div class="card"><div class="section-head"><h3>Aturan Peminjaman ${demoTag}</h3></div><div class="field"><label>Masa pinjam</label><select><option>7 hari</option><option selected>14 hari</option><option>30 hari</option></select></div><div class="field"><label>Denda per hari</label><select><option>Rp 500</option><option selected>Rp 1.000</option><option>Rp 2.000</option></select></div><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div><div class="switch-row"><span><strong>Pengingat otomatis</strong><small>Kirim pengingat 2 hari sebelum jatuh tempo</small></span><span class="fake-toggle"></span></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
+    <div><div class="card"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
   });
   async function saveConfig(c, fields, gen, expectedProfile) {
     try { await store.updateConfigFields(fields, gen, expectedProfile); }
@@ -276,10 +268,16 @@ export function createApp(store = makeStore(), env = process.env) {
   });
   app.get('/api/records', async c => await sessionUser(c) ? c.json(await store.listRecords()) : c.text('unauthorized', 401));
   app.post('/api/records', async c => { if (!await sessionUser(c)) return c.text('unauthorized', 401); const gen = store.generation ?? 0; const b = await c.req.json().catch(() => null); if (!await sessionUser(c)) return c.text('unauthorized', 401); if (!b || typeof b.title !== 'string' || !b.title.trim() || typeof b.author !== 'string' || !b.author.trim()) return c.text('invalid', 400); try { return c.json(await store.addRecord({ title: b.title.trim(), author: b.author.trim(), kind: typeof b.kind === 'string' && b.kind.trim() ? b.kind : 'book' }, gen), 201); } catch (e) { return c.text(e.code === 'STALE' ? 'stale generation' : 'storage error', e.code === 'STALE' ? 409 : 500); } });
-  app.get('/api/backup', async c => await sessionUser(c) ? c.json({ exportedAt: new Date().toISOString(), data: await store.exportAll() }) : c.text('unauthorized', 401));
+  app.get('/api/backup', async c => {
+    c.header('Cache-Control', 'no-store');
+    if (!await sessionUser(c)) return c.text('unauthorized', 401);
+    const data = await store.exportAll();
+    if (!userForConfig(c, data.config)) return c.text('unauthorized', 401);
+    return c.json({ exportedAt: new Date().toISOString(), data });
+  });
   app.post('/api/restore', async c => {
     const { config, gen } = await store.getConfigSnapshot();
-    if (!await sessionUser(c, config)) return c.text('unauthorized', 401);
+    if (!userForConfig(c, config)) return c.text('unauthorized', 401);
     const b = await c.req.json().catch(() => null); const data = b?.data || b;
     try { validateBackup(data); } catch { return c.text('backup tidak valid', 400); }
     try { await store.importAll(data, gen); }

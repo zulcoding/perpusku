@@ -89,7 +89,9 @@ test('health reports installation and auth guards all administrative APIs', asyn
   await app.request('/install', form(installValues()));
   const after = await app.request('/health');
   expect(await after.json()).toMatchObject({ ok: true, installed: true, runtime: 'bun' });
-  expect((await app.request('/')).status).toBe(200);
+  const landing = await app.request('/');
+  expect(landing.status).toBe(200);
+  expect(await landing.text()).toContain('Masuk Dashboard');
   expect((await app.request('/login', form({ username: 'admin', password: 'wrong-password' }))).status).toBe(401);
 
   const protectedRequests = [
@@ -107,6 +109,7 @@ test('health reports installation and auth guards all administrative APIs', asyn
   expect(cookie).toStartWith('session=');
   expect(login.headers.get('set-cookie')).toContain('HttpOnly');
   expect(login.headers.get('set-cookie')).toContain('SameSite=Lax');
+  expect((await app.request('/sirkulasi', { headers: { cookie: 'session=forged.invalid' } })).headers.get('location')).toBe('/login');
 });
 
 test('home is a public, escaped landing page until login redirects to the dashboard', async () => {
@@ -115,22 +118,23 @@ test('home is a public, escaped landing page until login redirects to the dashbo
     adminName: 'NamaAdmin Privat', adminEmail: 'privat@example.id'
   } });
   const config = await store.getConfig();
-  const listRecords = store.listRecords.bind(store);
-  let recordReads = 0;
-  store.listRecords = () => { recordReads++; return listRecords(); };
+  const circulationSnapshot = store.circulationSnapshot.bind(store);
+  let circulationReads = 0;
+  store.circulationSnapshot = () => { circulationReads++; return circulationSnapshot(); };
   for (const headers of [{}, { cookie: 'session=forged.invalid' }, { cookie: 'session=%bad' }, { cookie: `not${cookie}` }]) {
     const response = await app.request('/', { headers });
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     const html = await response.text();
     expect(html).toContain('<h1>Perpus &lt;Utama&gt; &amp; &quot;Kota&quot;</h1>');
-    expect(html).toContain('Sekolah • Jl. &lt;Alamat&gt; &amp; &#39;Nomor&#39;');
-    expect(html).toContain('href="/login">Masuk Dashboard</a>');
+    expect(html).toContain('<span class="badge accent">Sekolah</span>');
+    expect(html).toContain('<h3>Alamat</h3><p>Jl. &lt;Alamat&gt; &amp; &#39;Nomor&#39;</p>');
+    expect(html).toContain('href="/login">Masuk Dashboard');
     for (const privateContent of ['<Utama>', '<Alamat>', 'Peringatan Keterlambatan', 'Total Koleksi', 'NamaAdmin', 'privat@example.id', 'Contoh Buku Demo', '/pengaturan', config.appSecret]) {
       expect(html).not.toContain(privateContent);
     }
   }
-  expect(recordReads).toBe(0);
+  expect(circulationReads).toBe(0);
 
   const dashboard = await app.request('/', { headers: { cookie } });
   expect(dashboard.status).toBe(200);
@@ -138,7 +142,7 @@ test('home is a public, escaped landing page until login redirects to the dashbo
   expect(html).toContain('<h1>Dashboard</h1>');
   expect(html).toContain('Selamat datang, NamaAdmin');
   expect(html).toContain('Total Koleksi');
-  expect(recordReads).toBe(1);
+  expect(circulationReads).toBe(1);
 });
 
 test('backup restore round trip preserves config, admin, records, and rejects malformed backups', async () => {
@@ -429,7 +433,7 @@ test('settings in flight are rejected if a same-profile restore commits first', 
   expect(await store.exportAll()).toEqual(backup);
   const login = await app.request('/login', form({ username: 'admin', password: 'password123' }));
   expect((await app.request('/pengaturan', withCookie(cookieFrom(login), form({ libraryName: 'Pengaturan Setelah Restore' })))).status).toBe(302);
-  expect(await store.getConfig()).toEqual({ ...backup.config, libraryName: 'Pengaturan Setelah Restore' });
+  expect((await store.exportAll()).config).toEqual({ ...backup.config, libraryName: 'Pengaturan Setelah Restore' });
 });
 
 test('Node server uses an isolated no-network environment, serves health, and exits cleanly', async () => {
