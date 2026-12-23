@@ -10,9 +10,9 @@ PustakaKu relies on Bun for dependency installation and tests while promising a 
 
 ## Decision
 
-Run one minimal GitHub Actions job on pushes to `main` and pull requests targeting `main`. Grant read-only repository contents permission. Check out the source, install current stable Bun and Node 22, run `bun install --frozen-lockfile`, execute `bun test`, and run `node --check src/*.js`.
+Run one minimal GitHub Actions job on pushes to `main` and pull requests targeting `main`. Grant read-only repository contents permission. Check out the source, install current stable Bun and Node 22, run `bun install --frozen-lockfile`, execute `bun test`, and check each source file with `for file in src/*.js; do node --check "$file"; done`.
 
-Include a deterministic Node startup/health/termination smoke test in the Bun test suite. It must use an operating-system-assigned port, an isolated temporary data directory, bounded readiness polling, and guaranteed child-process cleanup. Keep CI free of deployment steps and secrets.
+Include a deterministic Node startup/health/termination smoke test in the Bun test suite. It must use an operating-system-assigned port on loopback, an isolated temporary data directory, an environment with `DATABASE_URL` removed, bounded readiness polling, and guaranteed child-process cleanup including an awaited `SIGKILL` fallback. Keep CI free of deployment steps, external network or database dependencies, and secrets.
 
 ## Alternatives considered
 
@@ -46,7 +46,7 @@ Automatic deployment is outside the current local-prototype scope and would requ
 
 ## Verification and follow-up
 
-- Keep tests independent from fixed ports, wall-clock assumptions, external networks, and shared files.
+- Keep tests independent from fixed ports, wall-clock assumptions, inherited database configuration, external networks, and shared files.
 - Expand to a database or runtime matrix only when support commitments justify it.
 - Record deployment automation or secret use in a new ADR.
 

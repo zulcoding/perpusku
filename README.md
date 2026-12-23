@@ -2,7 +2,7 @@
 Local prototype only; real-host proof pending Rizky Hostinger Free account.
 Primary lane per Rizky 2026-12-23 00:01 WIB; Laravel lane is fallback reference.
 Run: `bun install && bun src/server.js` or Node exit `node src/server.js`.
-Env: `PORT`, `DATABASE_URL` (MySQL; absent = file-store simulation in `DATA_DIR`), `BOOTSTRAP_SECRET` (one-time installer code).
+Env: `PORT`, optional `HOST` bind address, `DATABASE_URL` (MySQL; absent = file-store simulation in `DATA_DIR`), `BOOTSTRAP_SECRET` (one-time installer code).
 Features: 3-step installer wizard (library name, address, opening hours, phone, email,
 profile pemda/school/small, and admin), install lock, login, demo record, JSON backup/restore.
 “Isi data contoh” only prefills the form; it never bypasses account validation, bootstrap secret,

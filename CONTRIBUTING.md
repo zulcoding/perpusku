@@ -7,7 +7,7 @@ Install the locked dependencies and run the same core checks as CI:
 ```sh
 bun install --frozen-lockfile
 bun test
-node --check src/*.js
+for file in src/*.js; do node --check "$file"; done
 ```
 
 Tests must be deterministic: use temporary directories, operating-system-assigned ports, bounded waits, and guaranteed process cleanup. Do not depend on external networks, shared local state, production data, or committed secrets.

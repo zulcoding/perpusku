@@ -124,15 +124,21 @@ test('backup restore round trip preserves config, admin, records, and rejects ma
   expect(envelope.data.config).toMatchObject({ address: 'Jl. Uji No. 1', adminName: 'Admin Pengujian', profile: 'school' });
   expect(envelope.data.records.find(record => record.title === 'Arsitektur Tropis Indonesia')).toMatchObject({ publisher: 'Nusa Ilmu', year: 2022, isbn: '9786231234568', classification: '720.9598', copies: 2 });
 
-  const target = await installAndLogin({ env: { BOOTSTRAP_SECRET: 'target-secret' }, overrides: { bootstrap: 'target-secret', username: 'temporary' } });
-  for (const mutate of [
-    backup => backup.data.records.push(null),
-    backup => { backup.data.records[0].copies = 0; },
-    backup => { backup.data.config.address = { unsafe: true }; },
-    backup => backup.data.admins.push(structuredClone(backup.data.admins[0]))
-  ]) {
+  const target = await installAndLogin({ env: { BOOTSTRAP_SECRET: 'target-secret' }, overrides: { bootstrap: 'target-secret', username: 'temporary', libraryName: 'Target Tidak Boleh Berubah', profile: 'small' } });
+  const targetBeforeInvalidRestore = await target.store.exportAll();
+  const invalidMutations = [
+    ['null record', backup => backup.data.records.push(null)],
+    ['malformed title', backup => { backup.data.records[0].title = []; }],
+    ['invalid copies', backup => { backup.data.records[0].copies = 0; }],
+    ['malformed config', backup => { backup.data.config.address = { unsafe: true }; }],
+    ['duplicate admin', backup => backup.data.admins.push(structuredClone(backup.data.admins[0]))]
+  ];
+  for (const [caseName, mutate] of invalidMutations) {
     const invalid = structuredClone(envelope); mutate(invalid);
-    expect((await target.app.request('/api/restore', withCookie(target.cookie, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(invalid) }))).status).toBe(400);
+    const response = await target.app.request('/api/restore', withCookie(target.cookie, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(invalid) }));
+    expect(response.status, caseName).toBe(400);
+    expect(await response.text(), caseName).toBe('backup tidak valid');
+    expect(await target.store.exportAll(), `${caseName} must not partially restore`).toEqual(targetBeforeInvalidRestore);
   }
 
   const restored = await target.app.request('/api/restore', withCookie(target.cookie, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(envelope) }));
@@ -142,7 +148,12 @@ test('backup restore round trip preserves config, admin, records, and rejects ma
   expect((await target.app.request('/login', form({ username: 'admin.desa', password: 'password123' }))).status).toBe(302);
 
   const reopened = new FileStore(target.store.dir);
-  expect((await reopened.listRecords()).map(record => record.title).sort()).toEqual(['Arsitektur Tropis Indonesia', 'Buku Unik A', 'Contoh Buku Demo']);
+  const reopenedData = await reopened.exportAll();
+  expect(reopenedData.config).toEqual(envelope.data.config);
+  expect(reopenedData.config.profile).toBe('school');
+  expect(reopenedData.admins).toEqual(envelope.data.admins);
+  expect(reopenedData.records).toEqual(envelope.data.records);
+  expect(reopenedData.records.find(record => record.title === 'Arsitektur Tropis Indonesia')).toEqual(envelope.data.records.find(record => record.title === 'Arsitektur Tropis Indonesia'));
 });
 
 test('corrupt or incoherent FileStore data fails health without being overwritten', async () => {
@@ -297,14 +308,23 @@ test('PustakaKu pages render after login and settings remain protected', async (
   expect(backup.data.config).toMatchObject({ libraryName: 'Perpus Baru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id', profile: 'small' });
 });
 
-test('Node server starts on an assigned port, serves health, and exits cleanly', async () => {
+test('Node server uses an isolated no-network environment, serves health, and exits cleanly', async () => {
   const dataDir = await tempDir('pk-node-smoke-');
+  const inheritedEnv = { ...process.env, DATABASE_URL: 'mysql://must-not-be-inherited.invalid/test' };
+  const childEnv = { ...inheritedEnv, PORT: '0', HOST: '127.0.0.1', DATA_DIR: dataDir };
+  delete childEnv.DATABASE_URL;
+  expect(inheritedEnv.DATABASE_URL).toContain('must-not-be-inherited.invalid');
+  expect(childEnv.DATABASE_URL).toBeUndefined();
+  expect(childEnv.DATA_DIR).toBe(dataDir);
+  expect(childEnv.HOST).toBe('127.0.0.1');
+  expect(childEnv.PORT).toBe('0');
+
   const child = spawn('node', ['src/server.js'], {
     cwd: join(import.meta.dir, '..'),
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir },
+    env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe']
   });
-  let stdout = ''; let stderr = '';
+  let stdout = ''; let stderr = ''; let result;
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });
   const exit = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
@@ -312,7 +332,7 @@ test('Node server starts on an assigned port, serves health, and exits cleanly',
     const deadline = Date.now() + 5000; let port;
     while (Date.now() < deadline && !port) {
       const match = stdout.match(/node listening (\d+)/); if (match) { port = Number(match[1]); break; }
-      const ended = await Promise.race([exit.then(result => ({ ended: result })), Bun.sleep(20).then(() => null)]);
+      const ended = await Promise.race([exit.then(value => ({ ended: value })), Bun.sleep(20).then(() => null)]);
       if (ended) throw new Error(`Node server exited before listening: ${JSON.stringify(ended.ended)} ${stderr}`);
     }
     expect(port).toBeGreaterThan(0);
@@ -321,9 +341,12 @@ test('Node server starts on an assigned port, serves health, and exits cleanly',
     expect(await response.json()).toEqual({ ok: true, installed: false, runtime: 'node' });
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    result = await Promise.race([exit, Bun.sleep(3000).then(() => null)]);
+    if (!result) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      result = await exit;
+    }
   }
-  const result = await Promise.race([exit, Bun.sleep(3000).then(() => null)]);
-  if (!result && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   expect(result).not.toBeNull();
   expect(result.signal).toBe('SIGTERM');
 });
