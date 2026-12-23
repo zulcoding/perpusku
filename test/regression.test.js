@@ -46,27 +46,25 @@ const authenticatedJson = (cookie, body) => ({
   headers: { cookie, 'content-type': 'application/json' },
   body: JSON.stringify(body)
 });
-const workflowRunCommands = source => {
-  const lines = String(source).split(/\r?\n/); const commands = [];
-  for (let index = 0; index < lines.length; index++) {
-    const match = lines[index].match(/^(\s*)(?:-\s*)?run:\s*(.*?)\s*$/);
-    if (!match) continue;
-    if (!['|', '|-', '|+', '>', '>-', '>+'].includes(match[2])) { commands.push(match[2]); continue; }
-    const parentIndent = match[1].length; const block = [];
-    while (index + 1 < lines.length) {
-      const next = lines[index + 1]; const indent = next.match(/^\s*/)[0].length;
-      if (next.trim() && indent <= parentIndent) break;
-      index++; block.push(next.slice(Math.min(next.length, parentIndent + 2)));
-    }
-    commands.push(block.join(match[2].startsWith('>') ? ' ' : '\n').trim());
+const workflowSteps = source => {
+  try {
+    const document = Bun.YAML.parse(String(source));
+    if (Array.isArray(document?.steps)) return document.steps;
+    return Object.values(document?.jobs || {}).flatMap(job => Array.isArray(job?.steps) ? job.steps : []);
+  } catch {
+    return [];
   }
-  return commands;
 };
 const workflowGuardPasses = source => {
-  const commands = workflowRunCommands(source);
-  const exact = expected => commands.filter(command => command === expected).length === 1;
-  return exact('bun test') && exact('for file in src/*.js; do node --check "$file"; done')
-    && !commands.some(command => /\bbun\s+test\s*\|\|\s*true\b/.test(command) || /(?:^|\s)-?run\s+node\s+--check\s+src\/\*\.js\b/.test(command) || /\bnode\s+--check\s+src\/\*\.js\b/.test(command));
+  const steps = workflowSteps(source);
+  const requiredCommands = ['bun test', 'for file in src/*.js; do node --check "$file"; done'];
+  return requiredCommands.every(required => {
+    const matches = steps.filter(step => typeof step?.run === 'string' && step.run.trim() === required);
+    return matches.length === 1 && matches[0]['continue-on-error'] !== true && matches[0].if !== false && String(matches[0].if ?? '').trim().toLowerCase() !== 'false';
+  }) && !steps.some(step => {
+    const command = typeof step?.run === 'string' ? step.run.trim() : '';
+    return /\bbun\s+test\s*\|\|\s*true\b/.test(command) || /\bnode\s+--check\s+src\/\*\.js\b/.test(command);
+  });
 };
 
 // These focused tests preserve fixes for bugs that have previously regressed.
@@ -125,6 +123,7 @@ test('book import deduplicates normalized ISBN and title-author keys', async () 
   });
   const records = await store.listRecords();
   expect(records).toHaveLength(5); // installer demo + four unique imports
+  expect(records.find(record => record.isbn === '9786021234563')).toMatchObject({ title: books[0].judul, author: books[0].pengarang });
   expect(records.filter(record => record.isbn === '9786021234563')).toHaveLength(1);
   expect(records.filter(record => record.title.toLowerCase() === 'tanpa isbn')).toHaveLength(1);
   expect(records.filter(record => record.title === 'Judul Sama Penulis Berbeda').map(record => record.author).sort()).toEqual(['Penulis Kedua', 'Penulis Pertama']);
@@ -243,19 +242,31 @@ test('records API rejects malformed titles with 400 and does not mutate storage'
   expect(await store.exportAll()).toEqual(before);
 });
 
-test('CI guard exactly accepts inline/block commands and rejects bypass fixtures', async () => {
+test('CI guard parses YAML steps and rejects disabled or bypassed required checks', async () => {
   const bunCommand = 'bun test';
   const nodeCommand = 'for file in src/*.js; do node --check "$file"; done';
   const positiveInline = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}`;
-  const positiveBlock = `steps:\n  - run: |\n      ${bunCommand}\n  - run: |\n      ${nodeCommand}`;
+  const positiveBlockWithSibling = `steps:\n  - run: |\n      ${bunCommand}\n    shell: bash\n  - run: |-\n      ${nodeCommand}\n    shell: bash`;
   const negativeBunBypass = `steps:\n  - run: ${bunCommand} || true\n  - run: ${nodeCommand}`;
   const negativeNodeGlob = `steps:\n  - run: ${bunCommand}\n  - run: node --check src/*.js`;
-  const negativeDashRunNodeGlob = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n  - run: -run node --check src/*.js`;
+  const negativeContinueOnError = `steps:\n  - run: ${bunCommand}\n    continue-on-error: true\n  - run: ${nodeCommand}`;
+  const negativeIfBooleanFalse = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    if: false`;
+  const negativeIfStringFalse = `steps:\n  - run: ${bunCommand}\n    if: 'false'\n  - run: ${nodeCommand}`;
+  const negativeNodeContinueOnError = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    continue-on-error: true`;
+  const negativeBunIfBooleanFalse = `steps:\n  - run: ${bunCommand}\n    if: false\n  - run: ${nodeCommand}`;
   expect(workflowGuardPasses(positiveInline)).toBe(true);
-  expect(workflowGuardPasses(positiveBlock)).toBe(true);
+  expect(workflowGuardPasses(positiveBlockWithSibling)).toBe(true);
+  expect(workflowSteps(positiveBlockWithSibling)).toEqual([
+    { run: `${bunCommand}\n`, shell: 'bash' },
+    { run: nodeCommand, shell: 'bash' }
+  ]);
   expect(workflowGuardPasses(negativeBunBypass)).toBe(false);
   expect(workflowGuardPasses(negativeNodeGlob)).toBe(false);
-  expect(workflowGuardPasses(negativeDashRunNodeGlob)).toBe(false);
+  expect(workflowGuardPasses(negativeContinueOnError)).toBe(false);
+  expect(workflowGuardPasses(negativeIfBooleanFalse)).toBe(false);
+  expect(workflowGuardPasses(negativeIfStringFalse)).toBe(false);
+  expect(workflowGuardPasses(negativeNodeContinueOnError)).toBe(false);
+  expect(workflowGuardPasses(negativeBunIfBooleanFalse)).toBe(false);
 
   const adrDir = join(repoRoot, 'docs/adr');
   const adrFiles = (await readdir(adrDir)).filter(name => /^\d{4}-.+\.md$/.test(name));
@@ -266,8 +277,8 @@ test('CI guard exactly accepts inline/block commands and rejects bypass fixtures
   ]);
 
   expect(workflowGuardPasses(workflow)).toBe(true);
-  expect(workflowRunCommands(workflow).filter(command => command === bunCommand)).toEqual([bunCommand]);
-  expect(workflowRunCommands(workflow).filter(command => command === nodeCommand)).toEqual([nodeCommand]);
+  expect(workflowSteps(workflow).filter(step => String(step?.run || '').trim() === bunCommand)).toHaveLength(1);
+  expect(workflowSteps(workflow).filter(step => String(step?.run || '').trim() === nodeCommand)).toHaveLength(1);
   expect(contributing).toContain(nodeCommand);
   expect(contributing).not.toContain('node --check src/*.js');
   const nodeCheckAdrs = adrs.map((contents, index) => [adrFiles[index], contents]).filter(([, contents]) => contents.includes('node --check'));
