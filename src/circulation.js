@@ -1,0 +1,104 @@
+import { randomUUID } from 'node:crypto';
+
+export const LOAN_DAYS = 14;
+const DAY_MS = 86400000;
+const MEMBER_CODE = /^[A-Z0-9][A-Z0-9_-]{0,63}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const newLoanId = randomUUID;
+export const memberCode = value => {
+  const code = typeof value === 'string' ? value.trim() : '';
+  return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(code) ? code.toUpperCase() : '';
+};
+export const copyCode = (recordId, copyNumber) => `${recordId}:${copyNumber}`;
+export const copiesOf = record => record.copies ?? 1;
+export const isbnCode = value => String(value ?? '').trim().replace(/[\s-]/g, '').toUpperCase();
+const isBook = record => record.kind === 'book';
+const isUUID = value => typeof value === 'string' && UUID.test(value);
+const isTime = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+const isMemberName = value => typeof value === 'string' && value === value.trim() && value.length > 0 && value.length <= 120 && !/[\x00-\x1f\x7f]/.test(value);
+const validCopy = (record, copyNumber) => record && isBook(record) && Number.isInteger(copyNumber) && copyNumber >= 1 && copyNumber <= copiesOf(record);
+
+export class CirculationError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+// An ISBN identifies a title, never a specific copy of a multi-copy title.
+export function resolveCopy(records, value) {
+  const code = typeof value === 'string' ? value.trim() : '';
+  if (!code || code.length > 96) throw new CirculationError(400, 'Pindai atau ketik kode buku yang valid.');
+  const separator = code.lastIndexOf(':');
+  if (separator > 0) {
+    const record = records.find(r => r.id === code.slice(0, separator));
+    const ordinal = code.slice(separator + 1);
+    const copyNumber = Number(ordinal);
+    if (/^[1-9]\d*$/.test(ordinal) && validCopy(record, copyNumber)) return { record, copyNumber };
+  } else {
+    const isbn = isbnCode(code);
+    if (/^(?:\d{9}[\dX]|\d{13})$/.test(isbn)) {
+      const matches = records.filter(r => isBook(r) && isbnCode(r.isbn) === isbn);
+      if (matches.length > 1 || (matches.length === 1 && copiesOf(matches[0]) > 1)) {
+        throw new CirculationError(409, 'ISBN ini tidak menunjuk satu eksemplar. Gunakan kode eksemplar dari Katalog.');
+      }
+      if (matches.length === 1) return { record: matches[0], copyNumber: 1 };
+    }
+  }
+  throw new CirculationError(404, 'Kode buku tidak ditemukan di koleksi.');
+}
+
+export function registerMember(members, { code: input, name: rawName }) {
+  const code = memberCode(input);
+  const name = typeof rawName === 'string' ? rawName.trim() : '';
+  if (!code || !isMemberName(name)) throw new CirculationError(400, 'Isi nama dan kode kartu yang valid (huruf A–Z, angka, - atau _).');
+  if (members.some(m => m.code === code)) throw new CirculationError(409, 'Kode kartu sudah digunakan.');
+  return { id: randomUUID(), code, name, createdAt: new Date().toISOString() };
+}
+
+export const isActive = loan => loan.returnedAt === null;
+export const activeLoan = (loans, recordId, copyNumber) => loans.find(l => isActive(l) && l.recordId === recordId && l.copyNumber === copyNumber);
+
+export function checkoutCopy(data, { loanId, memberId, recordId, copyNumber, copyVersion }) {
+  if (!isUUID(loanId) || !isUUID(memberId) || typeof recordId !== 'string' || !Number.isInteger(copyNumber)) {
+    throw new CirculationError(400, 'Konfirmasi peminjaman tidak valid. Pindai ulang buku.');
+  }
+  if (data.loans.some(l => l.id === loanId)) throw new CirculationError(409, 'Peminjaman ini sudah diproses. Pindai ulang untuk peminjaman baru.');
+  if (!data.members.some(m => m.id === memberId)) throw new CirculationError(404, 'Anggota tidak ditemukan.');
+  if (!validCopy(data.records.find(r => r.id === recordId), copyNumber)) throw new CirculationError(404, 'Kode buku tidak ditemukan di koleksi.');
+  if (activeLoan(data.loans, recordId, copyNumber)) throw new CirculationError(409, 'Eksemplar ini sedang dipinjam.');
+  if (data.loans.filter(l => l.recordId === recordId && l.copyNumber === copyNumber).length !== copyVersion) {
+    throw new CirculationError(409, 'Riwayat eksemplar berubah. Pindai ulang buku.');
+  }
+  const now = Date.now();
+  return { id: loanId, memberId, recordId, copyNumber, loanedAt: new Date(now).toISOString(), dueAt: new Date(now + LOAN_DAYS * DAY_MS).toISOString(), returnedAt: null };
+}
+
+export function returnLoan(loans, id) {
+  if (!isUUID(id)) throw new CirculationError(400, 'Konfirmasi pengembalian tidak valid. Pindai ulang buku.');
+  const loan = loans.find(l => l.id === id);
+  if (!loan) throw new CirculationError(404, 'Pinjaman tidak ditemukan.');
+  if (!isActive(loan)) throw new CirculationError(409, 'Pinjaman ini sudah dikembalikan.');
+  // Keep chronology if the server clock has moved backward since checkout.
+  return { ...loan, returnedAt: new Date(Math.max(Date.now(), Date.parse(loan.loanedAt))).toISOString() };
+}
+
+export function validateCirculation({ members = [], loans = [], records }) {
+  if (!Array.isArray(members) || !Array.isArray(loans)) throw new Error('invalid backup circulation');
+  const memberIds = new Set(), memberCodes = new Set(), loanIds = new Set(), activeCopies = new Set();
+  const recordsById = new Map(records.map(record => [record.id, record]));
+  for (const m of members) {
+    if (!m || !isUUID(m.id) || typeof m.code !== 'string' || !MEMBER_CODE.test(m.code) || !isMemberName(m.name) || !isTime(m.createdAt) || memberIds.has(m.id) || memberCodes.has(m.code)) {
+      throw new Error('invalid backup member');
+    }
+    memberIds.add(m.id); memberCodes.add(m.code);
+  }
+  for (const l of loans) {
+    if (!l || !isUUID(l.id) || loanIds.has(l.id) || !memberIds.has(l.memberId) || !validCopy(recordsById.get(l.recordId), l.copyNumber) || !isTime(l.loanedAt) || !isTime(l.dueAt) || l.dueAt <= l.loanedAt || (!isActive(l) && (!isTime(l.returnedAt) || l.returnedAt < l.loanedAt))) {
+      throw new Error('invalid backup loan');
+    }
+    loanIds.add(l.id);
+    if (isActive(l)) {
+      const key = copyCode(l.recordId, l.copyNumber);
+      if (activeCopies.has(key)) throw new Error('invalid backup: duplicate active copy');
+      activeCopies.add(key);
+    }
+  }
+}

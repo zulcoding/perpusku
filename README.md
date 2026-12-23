@@ -12,11 +12,11 @@ login returns to `/` as the admin dashboard.
 The installed library type is read-only in the top bar and ordinary settings. Sending a
 different type to ordinary settings returns HTTP 409 without saving any fields. To change
 it, use **Pengaturan → Reset Jenis Perpustakaan**, choose a new type, enter the signed-in
-admin’s current password, and confirm. Reset changes only the type; records, admin accounts,
-and other settings are preserved. JSON backups include the type and can only be restored
-into an installation with the same type. A different type returns HTTP 409 without changing
-any data. A successful restore or reset rejects settings saves that began earlier but have
-not yet written.
+admin’s current password, and confirm. Reset changes only the type; catalog records, members,
+loan history, admin accounts, and other settings are preserved. JSON backups include the type
+and can only be restored into an installation with the same type. A different type returns
+HTTP 409 without changing any data. A successful restore or reset rejects settings saves that
+began earlier but have not yet written.
 
 Authenticated admins can import up to 5,000 books (2 MB) from CSV or JSON using fields
 `judul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar`. Imports run in 100-row chunks,
@@ -25,4 +25,14 @@ sample set is available from Katalog. Imported metadata is searchable and includ
 No Bun-only APIs in core.
 Test: `bun test`. Distribution: `scripts/make-dist.sh` (source+lockfile zip for hPanel; deps installed by host build).
 Architecture decisions are documented in [`docs/adr/`](docs/adr/). Every PR that makes or changes an architecture decision must add or update the relevant ADR in the same PR; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
-UI: PustakaKu design (Arena Option A, muse-ember-max, voted by Rizky 2026-12-23) — sidebar Dashboard/Sirkulasi/Katalog & OPAC/Anggota/Laporan/Pengaturan, dark black/grey + light muted cream/brown, mobile bottom-nav, 3-step installer wizard. Circulation/member/report data is labeled demo until backend lands; catalog records + backup are real.
+UI: PustakaKu design (Arena Option A, muse-ember-max, voted by Rizky 2026-12-23) — public landing after installation, staff dashboard/sidebar, dark black/grey + light muted cream/brown, mobile bottom-nav, and 3-step installer. Only library name, profile, and library contact/visiting fields are public; sign in for the catalog and desk. Reports are still labeled demo.
+
+## Try circulation
+
+1. In **Anggota**, add a real name and a unique card code, e.g. `AG-001`.
+2. In **Katalog**, use an imported book (or explicitly seed sample books), open **Kode eksemplar**, and copy the code for the physical copy. ISBN works only for an unambiguous one-copy title.
+3. In **Sirkulasi → Peminjaman**, type or scan the member card, then the copy code. Check the preview before confirming. For **Pengembalian**, scan the book and confirm the displayed loan. A keyboard-wedge scanner can send Enter; no camera or special driver is required.
+
+Loans are due after 14 days; dates are shown in WIB. Returns release the copy and keep its history. Back up before changing stores: the JSON backup now includes members and loans, and restoring a legacy backup replaces circulation data with empty lists. Use one process with FileStore; use the MySQL-backed store for concurrent server instances.
+
+For the optional SQL integration test, set `CIRCULATION_TEST_MYSQL_URL` to a dedicated, empty, disposable MySQL/MariaDB database before `bun test`. The test creates and removes app tables there.

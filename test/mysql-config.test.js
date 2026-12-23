@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { hashPw, MySqlStore } from '../src/store.js';
+import { circulationRevision, hashPw, MySqlStore } from '../src/store.js';
 
 // Exercise transaction boundaries and generation checks without a network DB in CI.
 test('MySqlStore locks config before profile checks and persists the stale-write fence across workers', async () => {
@@ -45,15 +45,16 @@ test('MySqlStore locks config before profile checks and persists the stale-write
   expect(await editor.getConfigSnapshot()).toEqual(snapshot);
 
   await restorer.importAll(backup, snapshot.gen);
-  expect(events.splice(0)).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'DELETE FROM admins', 'DELETE FROM records', 'INSERT INTO admins', 'INSERT INTO records', 'write generation', 'commit', 'release']);
+  expect(events.splice(0)).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'DELETE FROM loans', 'DELETE FROM members', 'DELETE FROM admins', 'DELETE FROM records', 'INSERT INTO admins', 'INSERT INTO records', 'write generation', 'commit', 'release']);
   await expect(editor.updateConfigFields({ libraryName: 'Jangan Timpa' }, snapshot.gen, 'school')).rejects.toMatchObject({ code: 'STALE' });
   expect(events.splice(0)).toEqual(rejectedTransaction);
   const current = await editor.getConfigSnapshot();
-  expect(current).toEqual({ config: backup.config, gen: 1 });
+  expect(current).toEqual({ config: { ...backup.config, circulationRevision: expect.any(String) }, gen: 1 });
+  expect(circulationRevision(current.config)).not.toBe(circulationRevision(snapshot.config));
 
   await editor.updateConfigFields({ address: 'Alamat Baru' }, current.gen, 'school');
   expect(events.splice(0)).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'commit', 'release']);
   await editor.updateConfigFields({ profile: 'small' }, current.gen, 'school');
   expect(events).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'write generation', 'commit', 'release']);
-  expect(await restorer.getConfigSnapshot()).toEqual({ config: { ...backup.config, address: 'Alamat Baru', profile: 'small' }, gen: 2 });
+  expect(await restorer.getConfigSnapshot()).toEqual({ config: { ...current.config, address: 'Alamat Baru', profile: 'small' }, gen: 2 });
 });
