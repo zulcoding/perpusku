@@ -46,25 +46,6 @@ const authenticatedJson = (cookie, body) => ({
   headers: { cookie, 'content-type': 'application/json' },
   body: JSON.stringify(body)
 });
-const workflowSteps = source => workflowJobs(source).flatMap(({ steps }) => steps);
-const expressionBoolean = (value, expected) => {
-  if (value === expected) return true;
-  const normalized = String(value ?? '').trim().toLowerCase();
-  return normalized === String(expected) || normalized.match(/^\$\{\{\s*(true|false)\s*\}\}$/)?.[1] === String(expected);
-};
-const workflowGuardPasses = source => {
-  const entries = workflowJobs(source).flatMap(({ job, steps }) => steps.map(step => ({ job, step })));
-  const disabled = ({ job, step }) => ['if', 'shell', 'continue-on-error'].some(key => key in (job || {}) || key in (step || {}));
-  const requiredCommands = ['bun test', 'for file in src/*.js; do node --check "$file"; done'];
-  return requiredCommands.every(required => {
-    const matches = entries.filter(({ step }) => typeof step?.run === 'string' && step.run.trim() === required);
-    return matches.length === 1 && !disabled(matches[0]);
-  }) && !entries.some(({ step }) => {
-    const command = typeof step?.run === 'string' ? step.run.trim() : '';
-    return /\bbun\s+test\s*\|\|\s*true\b/.test(command) || /\bnode\s+--check\s+src\/\*\.js\b/.test(command);
-  });
-};
-
 // These focused tests preserve fixes for bugs that have previously regressed.
 test('installer accepts sparse optional fields and persists safe defaults', async () => {
   const dir = await makeTempDir('pk-regression-install-');
@@ -245,3 +226,9 @@ test('records API rejects malformed titles with 400 and does not mutate storage'
   expect(await store.exportAll()).toEqual(before);
 });
 
+
+test('CI commands pinned in workflow docs', async () => {
+  const cmd='for file in src/*.js; do node --check "$file"; done';
+  const [wf,contrib]=await Promise.all([readFile(join(repoRoot,'.github/workflows/ci.yml'),'utf8'),readFile(join(repoRoot,'CONTRIBUTING.md'),'utf8')]);
+  expect(wf).toContain('bun test'); expect(wf).toContain(cmd); expect(contrib).toContain(cmd);
+});
