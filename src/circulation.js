@@ -80,8 +80,13 @@ export function returnLoan(loans, id) {
   return { ...loan, returnedAt: new Date(Math.max(Date.now(), Date.parse(loan.loanedAt))).toISOString() };
 }
 
-export function validateCirculation({ members = [], loans = [], records }) {
-  if (!Array.isArray(members) || !Array.isArray(loans)) throw new Error('invalid backup circulation');
+export function validateCirculation(data) {
+  const hasMembers = Object.hasOwn(data, 'members');
+  const hasLoans = Object.hasOwn(data, 'loans');
+  // Legacy backups omit both fields. A partial backup must never clear circulation data.
+  if (!hasMembers && !hasLoans) return;
+  const { members, loans, records } = data;
+  if (!hasMembers || !hasLoans || !Array.isArray(members) || !Array.isArray(loans)) throw new Error('invalid backup circulation');
   const memberIds = new Set(), memberCodes = new Set(), loanIds = new Set(), activeCopies = new Set();
   const recordsById = new Map(records.map(record => [record.id, record]));
   for (const m of members) {

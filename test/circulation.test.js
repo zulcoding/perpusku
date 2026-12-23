@@ -155,6 +155,7 @@ async function checkRestore(store, reopen, { request, cookie }) {
   const data = await backup(request);
   for (const mutate of [
     d => { d.members = null; },
+    d => { d.loans = {}; },
     d => { d.members.push({ ...d.members[0], id: randomUUID() }); },
     d => { d.members[0].id = randomUUID(); },
     d => { d.loans.find(l => l.recordId === record.id).copyNumber = 2; },
@@ -180,13 +181,45 @@ async function checkRestore(store, reopen, { request, cookie }) {
   expect((await commit(fresh, await returnToken(fresh, copy))).status).toBe(303);
   const { members, loans, ...legacy } = data.data;
   expect((await fresh('/api/restore', json(legacy))).status).toBe(200);
-  expect((await backup(fresh)).data).toMatchObject({ members: [], loans: [] });
+  expect(await reopen().exportAll()).toEqual({ ...legacy, members: [], loans: [] });
 }
 
 test('restore validates references and active copies atomically, supports old backups, and cancels old previews across restarts', () => withFile(async store => {
   const session = await setup(store);
   await addMember(session.request);
   await checkRestore(store, () => new FileStore(store.dir), session);
+}));
+
+test('partial circulation restores leave active and returned loans, config, and generation unchanged', () => withFile(async store => {
+  const { request } = await setup(store);
+  await addMember(request);
+  const copy = `${(await store.listRecords())[0].id}:1`;
+  expect((await commit(request, await loanToken(request, copy))).status).toBe(303);
+  expect((await commit(request, await returnToken(request, copy))).status).toBe(303);
+  expect((await commit(request, await loanToken(request, copy))).status).toBe(303);
+
+  const before = await store.exportAll();
+  expect(before.loans).toEqual([expect.objectContaining({ returnedAt: expect.any(String) }), expect.objectContaining({ returnedAt: null })]);
+  const snapshot = await store.getConfigSnapshot();
+  const expectUnchanged = async () => {
+    expect(await store.getConfigSnapshot()).toEqual(snapshot);
+    const reopened = new FileStore(store.dir);
+    expect(await reopened.getConfig()).toEqual(snapshot.config);
+    expect(await reopened.exportAll()).toEqual(before);
+  };
+
+  // Keep the loans array empty so the missing members case cannot fail just on references.
+  const { members, loans, ...legacy } = before;
+  const base = { ...legacy, config: { ...legacy.config, libraryName: 'Jangan Timpa' } };
+  for (const partial of [{ ...base, members }, { ...base, loans: [] }]) {
+    const response = await request('/api/restore', json(partial));
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe('backup tidak valid');
+    await expectUnchanged();
+
+    await expect(store.importAll(partial, snapshot.gen)).rejects.toThrow('invalid backup circulation');
+    await expectUnchanged();
+  }
 }));
 
 test('confirmed profile reset preserves circulation data and updates the public landing', () => withFile(async store => {

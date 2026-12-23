@@ -39,6 +39,12 @@ test('MySqlStore locks config before profile checks and persists the stale-write
   const snapshot = await editor.getConfigSnapshot();
   expect(snapshot).toEqual({ config, gen: 0 });
 
+  for (const partial of [{ ...backup, members: [] }, { ...backup, loans: [] }]) {
+    await expect(restorer.importAll(partial, snapshot.gen)).rejects.toThrow('invalid backup circulation');
+    expect(events).toEqual([]);
+    expect(await editor.getConfigSnapshot()).toEqual(snapshot);
+  }
+
   const rejectedTransaction = ['begin', 'lock main', 'lock generation', 'rollback', 'release'];
   await expect(restorer.importAll({ ...backup, config: { ...backup.config, profile: 'small' } }, snapshot.gen)).rejects.toMatchObject({ code: 'PROFILE_LOCKED' });
   expect(events.splice(0)).toEqual(rejectedTransaction);
