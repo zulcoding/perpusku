@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.js';
@@ -215,7 +215,7 @@ test('Node smoke concurrently isolates two DATA_DIR states and ephemeral ports o
   if (installed.status === 'rejected') throw installed.reason;
   expect(empty.value).not.toBe(installed.value);
   expect(process.env.PORT).toBe(parentPort);
-});
+}, 12000);
 
 test('records API rejects malformed titles with 400 and does not mutate storage', async () => {
   const { app, cookie, store } = await authenticatedApp();

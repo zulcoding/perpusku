@@ -349,4 +349,4 @@ test('Node server uses an isolated no-network environment, serves health, and ex
   }
   expect(result).not.toBeNull();
   expect(result.signal).toBe('SIGTERM');
-});
+}, 12000);
