@@ -1,0 +1,21 @@
+# Architecture Decision Records
+
+This directory records architectural decisions for PustakaKu. ADRs explain the context and trade-offs behind decisions that should remain understandable after the implementation changes.
+
+## Process
+
+1. Copy [`template.md`](template.md) to the next sequential `NNNN-short-title.md` file.
+2. Use a status of **Proposed**, **Accepted**, **Superseded**, or **Deprecated**.
+3. Describe the decision, alternatives, consequences, and verification or follow-up work.
+4. Link superseding and superseded ADRs in both documents.
+5. Commit the ADR in the same pull request as the architecture change.
+
+Minor implementation details do not require an ADR. A decision does when it changes system boundaries, runtime or hosting strategy, storage model, security model, integration strategy, or another durable engineering constraint.
+
+## Index
+
+- [ADR-0001: Hono + Bun with a Hostinger-first deployment lane](0001-hono-bun-hostinger-first.md)
+- [ADR-0002: Library profiles are presets, not separate products](0002-library-profiles-as-presets.md)
+- [ADR-0003: Use SLiMS and INLISLite as domain references, not runtime dependencies](0003-slims-inlislite-reference.md)
+- [ADR-0004: Administrative catalog import and explicit sample data](0004-book-import-and-sample-data.md)
+- [ADR-0005: Lightweight GitHub Actions CI for Bun and Node compatibility](0005-github-actions-ci.md)
