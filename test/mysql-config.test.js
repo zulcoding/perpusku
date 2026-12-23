@@ -1,0 +1,59 @@
+import { expect, test } from 'bun:test';
+import { hashPw, MySqlStore } from '../src/store.js';
+
+// Exercise transaction boundaries and generation checks without a network DB in CI.
+test('MySqlStore locks config before profile checks and persists the stale-write fence across workers', async () => {
+  const config = { installed: true, profile: 'school', libraryName: 'Awal', appSecret: 'old-secret'.repeat(4) };
+  const backup = {
+    config: { ...config, libraryName: 'Hasil Restore', appSecret: 'new-secret'.repeat(4) },
+    admins: [{ id: 'admin-1', username: 'admin', passwordHash: hashPw('password123') }],
+    records: [{ id: 'book-1', title: 'Buku Pulih', author: 'Penulis', kind: 'book' }]
+  };
+  let rows = { main: config };
+  const events = [];
+  const read = (data, keys) => [keys.filter(k => Object.hasOwn(data, k)).map(k => ({ k, v: JSON.stringify(data[k]) }))];
+  const db = {
+    query: async sql => {
+      expect(sql).toContain("WHERE k IN ('main', 'generation')");
+      return read(rows, ['main', 'generation']);
+    },
+    getConnection: async () => {
+      let pending;
+      return {
+        beginTransaction: async () => { events.push('begin'); pending = { ...rows }; },
+        query: async (sql, args) => {
+          expect(pending).toBeDefined();
+          const lock = sql.match(/WHERE k='(main|generation)' FOR UPDATE$/);
+          if (lock) { events.push(`lock ${lock[1]}`); return read(pending, [lock[1]]); }
+          events.push(sql.startsWith('INSERT INTO app_config') ? `write ${args[0]}` : sql.split(' ').slice(0, 3).join(' '));
+          if (sql.startsWith('INSERT INTO app_config')) pending[args[0]] = JSON.parse(args[1]);
+        },
+        commit: async () => { rows = pending; events.push('commit'); },
+        rollback: async () => { pending = undefined; events.push('rollback'); },
+        release: () => events.push('release')
+      };
+    }
+  };
+  const restorer = new MySqlStore(''); restorer.db = async () => db;
+  const editor = new MySqlStore(''); editor.db = async () => db;
+  const snapshot = await editor.getConfigSnapshot();
+  expect(snapshot).toEqual({ config, gen: 0 });
+
+  const rejectedTransaction = ['begin', 'lock main', 'lock generation', 'rollback', 'release'];
+  await expect(restorer.importAll({ ...backup, config: { ...backup.config, profile: 'small' } }, snapshot.gen)).rejects.toMatchObject({ code: 'PROFILE_LOCKED' });
+  expect(events.splice(0)).toEqual(rejectedTransaction);
+  expect(await editor.getConfigSnapshot()).toEqual(snapshot);
+
+  await restorer.importAll(backup, snapshot.gen);
+  expect(events.splice(0)).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'DELETE FROM admins', 'DELETE FROM records', 'INSERT INTO admins', 'INSERT INTO records', 'write generation', 'commit', 'release']);
+  await expect(editor.updateConfigFields({ libraryName: 'Jangan Timpa' }, snapshot.gen, 'school')).rejects.toMatchObject({ code: 'STALE' });
+  expect(events.splice(0)).toEqual(rejectedTransaction);
+  const current = await editor.getConfigSnapshot();
+  expect(current).toEqual({ config: backup.config, gen: 1 });
+
+  await editor.updateConfigFields({ address: 'Alamat Baru' }, current.gen, 'school');
+  expect(events.splice(0)).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'commit', 'release']);
+  await editor.updateConfigFields({ profile: 'small' }, current.gen, 'school');
+  expect(events).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'write generation', 'commit', 'release']);
+  expect(await restorer.getConfigSnapshot()).toEqual({ config: { ...backup.config, address: 'Alamat Baru', profile: 'small' }, gen: 2 });
+});
