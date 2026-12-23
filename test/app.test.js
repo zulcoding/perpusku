@@ -331,7 +331,7 @@ test('Node server uses an isolated no-network environment, serves health, and ex
   try {
     const deadline = Date.now() + 5000; let port;
     while (Date.now() < deadline && !port) {
-      const match = stdout.match(/node listening (\d+)/); if (match) { port = Number(match[1]); break; }
+      const match = stdout.match(/node listening 127\.0\.0\.1:(\d+)/); if (match) { port = Number(match[1]); break; }
       const ended = await Promise.race([exit.then(value => ({ ended: value })), Bun.sleep(20).then(() => null)]);
       if (ended) throw new Error(`Node server exited before listening: ${JSON.stringify(ended.ended)} ${stderr}`);
     }

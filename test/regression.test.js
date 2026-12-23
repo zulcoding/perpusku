@@ -78,18 +78,26 @@ test('book import deduplicates normalized ISBN and title-author keys', async () 
     { judul: 'Edisi Pertama', pengarang: 'Penulis A', isbn: '9786021234563' },
     { judul: 'Judul Berbeda', pengarang: 'Penulis B', isbn: '978-602-123456-3' },
     { judul: '  Tanpa   ISBN ', pengarang: ' Penulis   Sama ' },
-    { judul: 'tanpa isbn', pengarang: 'PENULIS SAMA' }
+    { judul: 'tanpa isbn', pengarang: 'PENULIS SAMA' },
+    { judul: 'Kunci Duplikat Tanpa Pengarang' },
+    { judul: 'Kunci Duplikat Tanpa Pengarang' }
   ];
 
   const response = await app.request('/api/books/import', authenticatedJson(cookie, books));
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
-    total: 4,
+    total: 6,
     valid: 4,
     inserted: 2,
     skipped: 2,
-    errors: 0,
-    details: { skipped: [{ row: 2 }, { row: 4 }] }
+    errors: 2,
+    details: {
+      skipped: [{ row: 2 }, { row: 4 }],
+      errors: [
+        { row: 5, reason: 'pengarang wajib diisi' },
+        { row: 6, reason: 'pengarang wajib diisi' }
+      ]
+    }
   });
   const records = await store.listRecords();
   expect(records).toHaveLength(3); // installer demo + two unique imports
@@ -166,7 +174,11 @@ test('Node smoke child removes inherited DATABASE_URL and stays on loopback File
     const deadline = Date.now() + 4000;
     let port;
     while (!port && Date.now() < deadline) {
-      port = Number(stdout.match(/node listening (\d+)/)?.[1]) || undefined;
+      const listening = stdout.match(/node listening ([^:\s]+):(\d+)/);
+      if (listening) {
+        expect(listening[1]).toBe('127.0.0.1');
+        port = Number(listening[2]);
+      }
       if (port) break;
       const earlyExit = await Promise.race([exited.then(value => ({ value })), Bun.sleep(20).then(() => null)]);
       if (earlyExit) throw new Error(`isolated Node child exited early: ${JSON.stringify(earlyExit.value)} ${stderr}`);
@@ -206,10 +218,13 @@ test('CI, contributor guide, and ADRs keep the per-file Node syntax check in syn
     ...adrFiles.map(name => readFile(join(adrDir, name), 'utf8'))
   ]);
 
-  for (const [name, contents] of [['CI workflow', workflow], ['contributor guide', contributing]]) {
-    expect(contents, name).toContain(command);
-    expect(contents, `${name} must not use Node's non-portable glob argument`).not.toContain('node --check src/*.js');
-  }
+  const workflowCommands = workflow.split(/\r?\n/)
+    .map(line => line.match(/^\s*run:\s*(.+?)\s*$/)?.[1])
+    .filter(Boolean);
+  expect(workflowCommands.filter(value => value === command)).toEqual([command]);
+  expect(workflowCommands).not.toContain('node --check src/*.js');
+  expect(contributing).toContain(command);
+  expect(contributing).not.toContain('node --check src/*.js');
   const nodeCheckAdrs = adrs.map((contents, index) => [adrFiles[index], contents]).filter(([, contents]) => contents.includes('node --check'));
   expect(nodeCheckAdrs.length).toBeGreaterThan(0);
   for (const [name, contents] of nodeCheckAdrs) {
