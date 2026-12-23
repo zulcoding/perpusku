@@ -180,14 +180,22 @@ test('active loan title and copy stay visible apart from the 20 most recent retu
   }
 }));
 
-test('circulation rows pair same-name members with the correct card and copy in active loans and returns', () => withFile(async store => {
+test('circulation banners and rows pair same-name members with the correct card for each copy', () => withFile(async store => {
   const { request } = await setup(store);
   const record = await store.addRecord({ title: 'Buku Bersama', author: 'Penulis', kind: 'book', copies: 2 });
   const pairs = [[`${record.id}:1`, 'AG-001'], [`${record.id}:2`, 'AG-002']];
-  for (const [copy, card] of pairs) {
-    await addMember(request, card);
-    expect((await commit(request, await loanToken(request, copy, card))).status).toBe(303);
+  for (const [, card] of pairs) await addMember(request, card);
+
+  async function expectBanner(token, label, card) {
+    const confirmed = await commit(request, token);
+    expect(confirmed.status).toBe(303);
+    const response = await request(confirmed.headers.get('location'));
+    expect(response.status).toBe(200);
+    const banner = (await response.text()).match(/<div class="[^"]*" role="status">([\s\S]*?)<\/div>/)?.[1];
+    expect(banner).toBe(`<strong>${label}</strong> Buku Bersama • Dewi &lt;Pemustaka&gt; (<code>${card}</code>)`);
   }
+
+  for (const [copy, card] of pairs) await expectBanner(await loanToken(request, copy, card), 'Peminjaman tercatat.', card);
 
   async function expectRows(path, sectionId) {
     const response = await request(path);
@@ -205,7 +213,7 @@ test('circulation rows pair same-name members with the correct card and copy in 
 
   await expectRows('/sirkulasi?mode=pinjam&member=AG-001', 'active-loans-title');
   await expectRows('/sirkulasi?mode=kembali', 'active-loans-title');
-  for (const [copy] of pairs) expect((await commit(request, await returnToken(request, copy))).status).toBe(303);
+  for (const [copy, card] of pairs) await expectBanner(await returnToken(request, copy), 'Pengembalian tercatat.', card);
   await expectRows('/sirkulasi?mode=kembali', 'returned-loans-title');
 }));
 
