@@ -122,7 +122,17 @@ test('backup restore preserves full book metadata and profile after reopening', 
   expect((await source.app.request('/api/books/import', authenticatedJson(source.cookie, [importedBook]))).status).toBe(200);
   const backup = await (await source.app.request('/api/backup', { headers: { cookie: source.cookie } })).json();
 
-  const target = await authenticatedApp({ libraryName: 'Target Sementara', profile: 'school', username: 'temporary-admin' });
+  const different = await authenticatedApp({ libraryName: 'Target Berbeda', profile: 'school', username: 'other-admin' });
+  await different.store.addRecord({ title: 'Koleksi yang Dipertahankan', author: 'Penulis', kind: 'book' });
+  const before = await different.store.exportAll();
+  const rejected = await different.app.request('/api/restore', authenticatedJson(different.cookie, backup));
+  expect(rejected.status).toBe(409);
+  expect(await rejected.text()).toContain('Pemulihan hanya menerima cadangan dengan jenis yang sama');
+  expect(await new FileStore(different.dir).exportAll()).toEqual(before);
+  expect(await different.store.exportAll()).toEqual(before);
+  expect(different.store.generation).toBe(0);
+
+  const target = await authenticatedApp({ libraryName: 'Target Sementara', profile: 'pemda', username: 'temporary-admin' });
   const restored = await target.app.request('/api/restore', authenticatedJson(target.cookie, backup));
   expect(restored.status).toBe(200);
 

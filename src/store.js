@@ -5,6 +5,20 @@ import { randomUUID, scryptSync, randomBytes, timingSafeEqual } from 'node:crypt
 export const hashPw = (pw) => { const s = randomBytes(16).toString('hex'); return `scrypt:${s}:${scryptSync(pw, s, 64).toString('hex')}`; };
 export const verifyPw = (pw, stored) => { try { const [, s, h] = stored.split(':'); const a = Buffer.from(h, 'hex'), b = scryptSync(pw, s, 64); return a.length === b.length && timingSafeEqual(a, b); } catch { return false; } };
 
+export const PROFILES = ['pemda', 'school', 'small'];
+const storeError = (code, message) => Object.assign(new Error(message), { code });
+function checkGeneration(expected, current) {
+  if (expected !== undefined && expected !== current) throw storeError('STALE', 'stale generation');
+}
+function checkProfile(config, expected) {
+  if (expected !== undefined && config.profile !== expected) throw storeError('PROFILE_LOCKED', 'profile locked');
+}
+function mergeConfig(config, fields, expectedProfile) {
+  checkProfile(config, expectedProfile);
+  if (Object.hasOwn(fields, 'profile') && !PROFILES.includes(fields.profile)) throw new Error('invalid profile');
+  return { ...config, ...fields };
+}
+
 export function validateBackup(d) {
   const str = v => typeof v === 'string' && v.trim().length > 0;
   if (!d || typeof d !== 'object' || !d.config || typeof d.config !== 'object') throw new Error('invalid backup');
@@ -18,7 +32,7 @@ export function validateBackup(d) {
     if (r.copies !== undefined && (!Number.isInteger(r.copies) || r.copies < 1 || r.copies > 100000)) throw new Error('invalid backup copies');
   }
   const c = d.config;
-  if (c.installed !== true || !str(c.libraryName) || !['pemda','school','small'].includes(c.profile) || !str(c.appSecret) || c.appSecret.length < 32) throw new Error('invalid backup config');
+  if (c.installed !== true || !str(c.libraryName) || !PROFILES.includes(c.profile) || !str(c.appSecret) || c.appSecret.length < 32) throw new Error('invalid backup config');
   for (const key of ['address', 'hours', 'phone', 'email', 'adminName', 'adminRole', 'adminEmail'])
     if (c[key] !== undefined && typeof c[key] !== 'string') throw new Error('invalid backup config field');
   if (d.admins.length < 1) throw new Error('invalid backup: no admin');
@@ -40,12 +54,17 @@ export class FileStore {
       this.data = data; return data; })().finally(() => { this.loading = null; });
     return this.loading; }
   async persist(data) { const tmp = `${this.file}.${randomUUID()}.tmp`; await writeFile(tmp, JSON.stringify(data, null, 2)); await rename(tmp, this.file); }
-  async mutate(fn, expectedGen) { return this.serialize(async () => {
-    if (expectedGen !== undefined && expectedGen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' });
+  async mutate(fn, expectedGen, invalidate = false) { return this.serialize(async () => {
+    checkGeneration(expectedGen, this.generation);
     const cur = await this.load(); const next = structuredClone(cur);
-    const out = fn(next); await this.persist(next); this.data = next; return out; }); }
-  async getConfig() { return structuredClone((await this.load()).config); }
-  async setConfig(c) { await this.mutate(d => { d.config = c; }); }
+    const out = fn(next); await this.persist(next); this.data = next;
+    if (invalidate) this.generation++;
+    return out; }); }
+  async getConfigSnapshot() { await this.load(); return { config: structuredClone(this.data.config), gen: this.generation }; }
+  async getConfig() { return (await this.getConfigSnapshot()).config; }
+  async updateConfigFields(fields, gen, expectedProfile) {
+    await this.mutate(d => { d.config = mergeConfig(d.config, fields, expectedProfile); }, gen, Object.hasOwn(fields, 'profile'));
+  }
   async createAdmin(username, passwordHash) { await this.mutate(d => { d.admins = [{ id: randomUUID(), username, passwordHash }]; }); }
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
   async listRecords() { return structuredClone((await this.load()).records); }
@@ -65,7 +84,12 @@ export class FileStore {
     d.records = [{ id: randomUUID(), ...demo }]; d.config = config; return true; }); }
   async exportAll() { return structuredClone(await this.load()); }
   async importAll(d, gen) { validateBackup(d); const next = structuredClone(d);
-    await this.serialize(async () => { if (gen !== undefined && gen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' }); await this.load(); await this.persist(next); this.data = next; this.generation++; }); }
+    await this.serialize(async () => {
+      checkGeneration(gen, this.generation);
+      checkProfile(await this.getConfig(), next.config.profile);
+      await this.persist(next); this.data = next; this.generation++;
+    });
+  }
 }
 
 const cleanKey = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -73,6 +97,13 @@ const recordKey = record => {
   const isbn = String(record.isbn || '').replace(/[^0-9X]/gi, '').toUpperCase();
   return isbn ? `isbn:${isbn}` : `book:${cleanKey(record.title)}|${cleanKey(record.author)}`;
 };
+
+const configSnapshotQuery = "SELECT k, v FROM app_config WHERE k IN ('main', 'generation')";
+const decodeConfigSnapshot = rows => {
+  const values = new Map(rows.map(({ k, v }) => [k, typeof v === 'string' ? JSON.parse(v) : v]));
+  return { config: values.get('main') ?? {}, gen: values.get('generation') ?? 0 };
+};
+const writeMysqlConfig = (conn, key, value) => conn.query('INSERT INTO app_config(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)', [key, JSON.stringify(value)]);
 
 export class MySqlStore {
   constructor(url) { this.url = url; this.pool = null; this.ready = null; this.generation = 0; this.queue = Promise.resolve(); }
@@ -90,7 +121,30 @@ export class MySqlStore {
     await this.ready; return this.pool;
   }
   async getConfig() { const [r] = await (await this.db()).query("SELECT v FROM app_config WHERE k='main'"); return r[0] ? (typeof r[0].v === 'string' ? JSON.parse(r[0].v) : r[0].v) : {}; }
-  async setConfig(c) { await (await this.db()).query("INSERT INTO app_config(k,v) VALUES('main',?) ON DUPLICATE KEY UPDATE v=VALUES(v)", [JSON.stringify(c)]); }
+  async getConfigSnapshot() {
+    const [rows] = await (await this.db()).query(configSnapshotQuery);
+    return decodeConfigSnapshot(rows);
+  }
+  async writeConfigTransaction(gen, invalidate, write) { return this.serialize(async () => {
+    const conn = await (await this.db()).getConnection();
+    try {
+      await conn.beginTransaction();
+      // Lock the installed config first; all config writes take this same lock.
+      const [main] = await conn.query("SELECT k, v FROM app_config WHERE k='main' FOR UPDATE");
+      // Persist the generation separately from backups so other workers see it too.
+      const [generation] = await conn.query("SELECT k, v FROM app_config WHERE k='generation' FOR UPDATE");
+      const current = decodeConfigSnapshot([...main, ...generation]);
+      checkGeneration(gen, current.gen);
+      await write(conn, current.config);
+      if (invalidate) await writeMysqlConfig(conn, 'generation', current.gen + 1);
+      await conn.commit();
+      if (invalidate) this.generation++; // Local fence for existing record operations.
+    } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+  }); }
+  async updateConfigFields(fields, gen, expectedProfile) {
+    await this.writeConfigTransaction(gen, Object.hasOwn(fields, 'profile'), (conn, config) =>
+      writeMysqlConfig(conn, 'main', mergeConfig(config, fields, expectedProfile)));
+  }
   async createAdmin(u, h) { const db = await this.db(); await db.query('DELETE FROM admins'); await db.query('INSERT INTO admins VALUES(?,?,?)', [randomUUID(), u, h]); }
   async findAdmin(u) { const [r] = await (await this.db()).query('SELECT username, password_hash AS passwordHash FROM admins WHERE username=?', [u]); return r[0] || null; }
   async listRecords() { const [r] = await (await this.db()).query('SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies FROM records ORDER BY title'); return r; }
@@ -119,13 +173,15 @@ export class MySqlStore {
       await conn.commit(); return true; } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); } }
   async exportAll() { const db = await this.db(); const [admins] = await db.query('SELECT id,username,password_hash AS passwordHash FROM admins');
     return { config: await this.getConfig(), admins, records: await this.listRecords() }; }
-  async importAll(d, gen) { validateBackup(d); return this.serialize(async () => { if (gen !== undefined && gen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' });
-    const db = await this.db(); const conn = await db.getConnection();
-    try { await conn.beginTransaction();
-      await conn.query("INSERT INTO app_config(k,v) VALUES('main',?) ON DUPLICATE KEY UPDATE v=VALUES(v)", [JSON.stringify(d.config)]);
+  async importAll(d, gen) {
+    validateBackup(d); const next = structuredClone(d);
+    await this.writeConfigTransaction(gen, true, async (conn, config) => {
+      checkProfile(config, next.config.profile);
+      await writeMysqlConfig(conn, 'main', next.config);
       await conn.query('DELETE FROM admins'); await conn.query('DELETE FROM records');
-      for (const a of d.admins) await conn.query('INSERT INTO admins VALUES(?,?,?)', [a.id, a.username, a.passwordHash]);
-      for (const r of d.records) await conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies || 1]);
-      await conn.commit(); this.generation++; } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); } }); }
+      for (const a of next.admins) await conn.query('INSERT INTO admins VALUES(?,?,?)', [a.id, a.username, a.passwordHash]);
+      for (const r of next.records) await conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies || 1]);
+    });
+  }
 }
 export const makeStore = (env = process.env) => env.DATABASE_URL ? new MySqlStore(env.DATABASE_URL) : new FileStore(env.DATA_DIR || './data');

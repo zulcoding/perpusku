@@ -43,8 +43,11 @@ const installAndLogin = async ({ env = {}, overrides = {}, store } = {}) => {
   const app = createApp(actualStore, env);
   const install = await app.request('/install', form(installValues(overrides)));
   expect(install.status).toBe(302);
+  expect(install.headers.get('location')).toBe('/');
+  expect(install.headers.get('set-cookie')).toBeNull();
   const login = await app.request('/login', form({ username: overrides.username || 'admin', password: overrides.password || 'password123' }));
   expect(login.status).toBe(302);
+  expect(login.headers.get('location')).toBe('/');
   return { app, store: actualStore, cookie: cookieFrom(login) };
 };
 const withCookie = (cookie, init = {}) => ({ ...init, headers: { ...(init.headers || {}), cookie } });
@@ -104,8 +107,38 @@ test('health reports installation and auth guards all administrative APIs', asyn
   expect(cookie).toStartWith('session=');
   expect(login.headers.get('set-cookie')).toContain('HttpOnly');
   expect(login.headers.get('set-cookie')).toContain('SameSite=Lax');
-  expect((await app.request('/', { headers: { cookie } })).status).toBe(200);
-  expect((await app.request('/', { headers: { cookie: 'session=forged.invalid' } })).status).toBe(200);
+});
+
+test('home is a public, escaped landing page until login redirects to the dashboard', async () => {
+  const { app, cookie, store } = await installAndLogin({ overrides: {
+    libraryName: 'Perpus <Utama> & "Kota"', address: 'Jl. <Alamat> & \'Nomor\'',
+    adminName: 'NamaAdmin Privat', adminEmail: 'privat@example.id'
+  } });
+  const config = await store.getConfig();
+  const listRecords = store.listRecords.bind(store);
+  let recordReads = 0;
+  store.listRecords = () => { recordReads++; return listRecords(); };
+  for (const headers of [{}, { cookie: 'session=forged.invalid' }, { cookie: 'session=%bad' }, { cookie: `not${cookie}` }]) {
+    const response = await app.request('/', { headers });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const html = await response.text();
+    expect(html).toContain('<h1>Perpus &lt;Utama&gt; &amp; &quot;Kota&quot;</h1>');
+    expect(html).toContain('Sekolah • Jl. &lt;Alamat&gt; &amp; &#39;Nomor&#39;');
+    expect(html).toContain('href="/login">Masuk Dashboard</a>');
+    for (const privateContent of ['<Utama>', '<Alamat>', 'Peringatan Keterlambatan', 'Total Koleksi', 'NamaAdmin', 'privat@example.id', 'Contoh Buku Demo', '/pengaturan', config.appSecret]) {
+      expect(html).not.toContain(privateContent);
+    }
+  }
+  expect(recordReads).toBe(0);
+
+  const dashboard = await app.request('/', { headers: { cookie } });
+  expect(dashboard.status).toBe(200);
+  const html = await dashboard.text();
+  expect(html).toContain('<h1>Dashboard</h1>');
+  expect(html).toContain('Selamat datang, NamaAdmin');
+  expect(html).toContain('Total Koleksi');
+  expect(recordReads).toBe(1);
 });
 
 test('backup restore round trip preserves config, admin, records, and rejects malformed backups', async () => {
@@ -124,7 +157,7 @@ test('backup restore round trip preserves config, admin, records, and rejects ma
   expect(envelope.data.config).toMatchObject({ address: 'Jl. Uji No. 1', adminName: 'Admin Pengujian', profile: 'school' });
   expect(envelope.data.records.find(record => record.title === 'Arsitektur Tropis Indonesia')).toMatchObject({ publisher: 'Nusa Ilmu', year: 2022, isbn: '9786231234568', classification: '720.9598', copies: 2 });
 
-  const target = await installAndLogin({ env: { BOOTSTRAP_SECRET: 'target-secret' }, overrides: { bootstrap: 'target-secret', username: 'temporary', libraryName: 'Target Tidak Boleh Berubah', profile: 'small' } });
+  const target = await installAndLogin({ env: { BOOTSTRAP_SECRET: 'target-secret' }, overrides: { bootstrap: 'target-secret', username: 'temporary', libraryName: 'Target Tidak Boleh Berubah', profile: 'school' } });
   const targetBeforeInvalidRestore = await target.store.exportAll();
   const invalidMutations = [
     ['null record', backup => backup.data.records.push(null)],
@@ -281,13 +314,14 @@ test('catalog search is authenticated, case-insensitive, escaped, and covers imp
 });
 
 test('PustakaKu pages render after login and settings remain protected', async () => {
-  const dir = await tempDir('pk-ui-');
-  const app = createApp(new FileStore(dir), {});
+  const store = new FileStore(await tempDir('pk-ui-'));
+  const app = createApp(store, {});
   const installer = await (await app.request('/install')).text();
   expect(installer).toContain('PustakaKu');
   expect(installer).toContain('Jenis Perpustakaan');
   expect(installer).toContain('Akun Admin');
   expect(installer).toContain('Hanya mengisi formulir');
+  expect(installer).toContain('Jenis ini terkunci setelah pemasangan');
   await app.request('/install', form(installValues({ libraryName: 'Perpus UI', profile: 'pemda' })));
   const login = await app.request('/login', form({ username: 'admin', password: 'password123' }));
   const cookie = cookieFrom(login);
@@ -299,13 +333,103 @@ test('PustakaKu pages render after login and settings remain protected', async (
     expect(html).toContain(needle);
     expect(html).toContain('bottomnav');
     expect(html).toContain('Plus Jakarta Sans');
+    const topbar = html.match(/<header class="topbar">.*?<\/header>/s)?.[0];
+    expect(topbar).toContain('Pemda / Dinas · terkunci');
+    expect(topbar).not.toMatch(/<(select|input)\b/);
+    if (path === '/pengaturan') {
+      const settingsForm = html.match(/<form [^>]*action="\/pengaturan">.*?<\/form>/s)?.[0];
+      expect(settingsForm).toContain('Simpan Perubahan');
+      expect(settingsForm).not.toMatch(/name="(?:newProfile|profile)"|<select\b|type="radio"/);
+      expect(html).not.toMatch(/type="radio"|name="profile"/);
+      expect(html).toContain('Jenis perpustakaan terkunci');
+      const resetForm = html.match(/<form [^>]*action="\/pengaturan\/reset-jenis">.*?<\/form>/s)?.[0];
+      expect(resetForm).toContain('name="newProfile" required');
+      expect(resetForm).toContain('type="password" autocomplete="current-password" required');
+      expect(resetForm).toContain('type="checkbox" name="confirm" value="yes" required');
+    }
   }
 
-  expect((await app.request('/pengaturan', form({ libraryName: 'Tanpa Auth', profile: 'small' }))).headers.get('location')).toContain('/login');
-  const update = await app.request('/pengaturan', withCookie(cookie, form({ libraryName: 'Perpus Baru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id', profile: 'small' })));
+  const save = fields => app.request('/pengaturan', withCookie(cookie, form(fields)));
+  const before = await store.exportAll();
+  expect((await app.request('/pengaturan', form({ libraryName: 'Tanpa Auth' }))).headers.get('location')).toBe('/login');
+  for (const profile of ['small', 'invalid', '']) {
+    const rejected = await save({ libraryName: 'Jangan Disimpan', profile });
+    expect(rejected.status).toBe(409);
+    expect(await rejected.text()).toContain('Jenis perpustakaan terkunci');
+    expect(await store.exportAll()).toEqual(before);
+  }
+  const update = await save({ libraryName: 'Perpus Baru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id' });
   expect(update.status).toBe(302);
-  const backup = await (await app.request('/api/backup', { headers: { cookie } })).json();
-  expect(backup.data.config).toMatchObject({ libraryName: 'Perpus Baru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id', profile: 'pemda' });
+  expect(update.headers.get('location')).toBe('/pengaturan');
+  expect((await save({ libraryName: 'Perpus Terbaru', profile: 'pemda' })).status).toBe(302);
+  expect(await store.getConfig()).toEqual({ ...before.config, libraryName: 'Perpus Terbaru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id' });
+});
+
+test('explicit reset requires the signed-in admin password and confirmation and changes only profile', async () => {
+  const { app, cookie, store } = await installAndLogin();
+  await store.addRecord({ title: 'Buku Setelah Instalasi', author: 'Penulis', kind: 'book' });
+  const before = await store.exportAll();
+  const { gen } = await store.getConfigSnapshot();
+  const path = '/pengaturan/reset-jenis';
+  const valid = { newProfile: 'small', password: 'password123', confirm: 'yes' };
+  const unauthenticated = await app.request(path, form(valid));
+  expect(unauthenticated.headers.get('location')).toBe('/login');
+  for (const [fields, status, message] of [
+    [{ ...valid, password: 'wrong-password' }, 403, 'Kata sandi admin salah'],
+    [{ newProfile: 'small', password: 'password123' }, 400, 'Konfirmasi'],
+    [{ ...valid, confirm: 'no' }, 400, 'Konfirmasi'],
+    [{ ...valid, newProfile: 'unknown' }, 400, 'Pilih jenis'],
+    [{ ...valid, newProfile: 'school' }, 400, 'Pilih jenis']
+  ]) {
+    const rejected = await app.request(path, withCookie(cookie, form(fields)));
+    expect(rejected.status).toBe(status);
+    expect(await rejected.text()).toContain(message);
+    expect(await store.exportAll()).toEqual(before);
+    expect((await store.getConfigSnapshot()).gen).toBe(gen);
+  }
+
+  const reset = await app.request(path, withCookie(cookie, form({ ...valid, libraryName: 'Jangan Disimpan' })));
+  expect(reset.status).toBe(302);
+  expect(reset.headers.get('location')).toBe('/pengaturan');
+  const expected = { ...before, config: { ...before.config, profile: 'small' } };
+  expect(await new FileStore(store.dir).exportAll()).toEqual(expected);
+  expect((await store.getConfigSnapshot()).gen).toBe(gen + 1);
+  await expect(store.updateConfigFields({ libraryName: 'Pengaturan Lama' }, gen)).rejects.toMatchObject({ code: 'STALE' });
+  expect(await store.exportAll()).toEqual(expected);
+  const settings = await app.request('/pengaturan', { headers: { cookie } });
+  expect(settings.status).toBe(200);
+  expect(await settings.text()).toContain('Kecil / Desa · terkunci');
+  expect((await app.request('/pengaturan', withCookie(cookie, form({ libraryName: 'Setelah Reset' })))).status).toBe(302);
+  expect(await store.getConfig()).toEqual({ ...expected.config, libraryName: 'Setelah Reset' });
+});
+
+test('settings in flight are rejected if a same-profile restore commits first', async () => {
+  const { app, cookie, store } = await installAndLogin();
+  const backup = await store.exportAll();
+  backup.config = { ...backup.config, libraryName: 'Perpustakaan Hasil Restore', appSecret: 'restored-secret'.repeat(3) };
+  const update = store.updateConfigFields.bind(store);
+  const { promise: atWrite, resolve: reachedWrite } = Promise.withResolvers();
+  const { promise: pending, resolve: resume } = Promise.withResolvers();
+  store.updateConfigFields = async (...args) => {
+    reachedWrite();
+    await pending;
+    return update(...args);
+  };
+  const save = app.request('/pengaturan', withCookie(cookie, form({ libraryName: 'Pengaturan Lama' })));
+  try {
+    await Promise.race([atWrite, save.then(r => { throw new Error(`Settings never reached store: ${r.status}`); })]);
+    const restored = await app.request('/api/restore', withCookie(cookie, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(backup)
+    }));
+    expect(restored.status).toBe(200);
+  } finally { resume(); }
+  const rejected = await save;
+  expect(rejected.status).toBe(409);
+  expect(await rejected.text()).toContain('Muat ulang');
+  expect(await store.exportAll()).toEqual(backup);
+  const login = await app.request('/login', form({ username: 'admin', password: 'password123' }));
+  expect((await app.request('/pengaturan', withCookie(cookieFrom(login), form({ libraryName: 'Pengaturan Setelah Restore' })))).status).toBe(302);
+  expect(await store.getConfig()).toEqual({ ...backup.config, libraryName: 'Pengaturan Setelah Restore' });
 });
 
 test('Node server uses an isolated no-network environment, serves health, and exits cleanly', async () => {
