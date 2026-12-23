@@ -46,22 +46,30 @@ const authenticatedJson = (cookie, body) => ({
   headers: { cookie, 'content-type': 'application/json' },
   body: JSON.stringify(body)
 });
-const workflowSteps = source => {
+const workflowJobs = source => {
   try {
     const document = Bun.YAML.parse(String(source));
-    if (Array.isArray(document?.steps)) return document.steps;
-    return Object.values(document?.jobs || {}).flatMap(job => Array.isArray(job?.steps) ? job.steps : []);
+    if (Array.isArray(document?.steps)) return [{ job: {}, steps: document.steps }];
+    return Object.values(document?.jobs || {}).map(job => ({ job, steps: Array.isArray(job?.steps) ? job.steps : [] }));
   } catch {
     return [];
   }
 };
+const workflowSteps = source => workflowJobs(source).flatMap(({ steps }) => steps);
+const expressionBoolean = (value, expected) => {
+  if (value === expected) return true;
+  const normalized = String(value ?? '').trim().toLowerCase();
+  return normalized === String(expected) || normalized.match(/^\$\{\{\s*(true|false)\s*\}\}$/)?.[1] === String(expected);
+};
 const workflowGuardPasses = source => {
-  const steps = workflowSteps(source);
+  const entries = workflowJobs(source).flatMap(({ job, steps }) => steps.map(step => ({ job, step })));
+  const disabled = ({ job, step }) => expressionBoolean(job?.if, false) || expressionBoolean(step?.if, false)
+    || expressionBoolean(job?.['continue-on-error'], true) || expressionBoolean(step?.['continue-on-error'], true);
   const requiredCommands = ['bun test', 'for file in src/*.js; do node --check "$file"; done'];
   return requiredCommands.every(required => {
-    const matches = steps.filter(step => typeof step?.run === 'string' && step.run.trim() === required);
-    return matches.length === 1 && matches[0]['continue-on-error'] !== true && matches[0].if !== false && String(matches[0].if ?? '').trim().toLowerCase() !== 'false';
-  }) && !steps.some(step => {
+    const matches = entries.filter(({ step }) => typeof step?.run === 'string' && step.run.trim() === required);
+    return matches.length === 1 && !disabled(matches[0]);
+  }) && !entries.some(({ step }) => {
     const command = typeof step?.run === 'string' ? step.run.trim() : '';
     return /\bbun\s+test\s*\|\|\s*true\b/.test(command) || /\bnode\s+--check\s+src\/\*\.js\b/.test(command);
   });
@@ -164,7 +172,8 @@ test('backup restore preserves full book metadata and profile after reopening', 
   });
 });
 
-test('Node smoke isolates two DATA_DIR states and serves both health responses on loopback', async () => {
+test('Node smoke concurrently isolates two DATA_DIR states and ephemeral ports on loopback', async () => {
+  const parentPort = process.env.PORT;
   const emptyDir = await makeTempDir('pk-regression-node-empty-');
   const installedDir = await makeTempDir('pk-regression-node-installed-');
   const installedApp = createApp(new FileStore(installedDir), {});
@@ -194,14 +203,13 @@ test('Node smoke isolates two DATA_DIR states and serves both health responses o
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe']
     });
-    let stdout = ''; let stderr = ''; let exitResult;
+    let stdout = ''; let stderr = ''; let exitResult; let port;
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
 
     try {
       const deadline = Date.now() + 4000;
-      let port;
       while (!port && Date.now() < deadline) {
         const listening = stdout.match(/node listening ([^:\s]+):(\d+)/);
         if (listening) {
@@ -225,10 +233,15 @@ test('Node smoke isolates two DATA_DIR states and serves both health responses o
       }
     }
     expect(exitResult.signal).toBe('SIGTERM');
+    return port;
   };
 
-  await runSmoke(emptyDir, false);
-  await runSmoke(installedDir, true);
+  const [emptyPort, installedPort] = await Promise.all([
+    runSmoke(emptyDir, false),
+    runSmoke(installedDir, true)
+  ]);
+  expect(emptyPort).not.toBe(installedPort);
+  expect(process.env.PORT).toBe(parentPort);
 });
 
 test('records API rejects malformed titles with 400 and does not mutate storage', async () => {
@@ -254,6 +267,14 @@ test('CI guard parses YAML steps and rejects disabled or bypassed required check
   const negativeIfStringFalse = `steps:\n  - run: ${bunCommand}\n    if: 'false'\n  - run: ${nodeCommand}`;
   const negativeNodeContinueOnError = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    continue-on-error: true`;
   const negativeBunIfBooleanFalse = `steps:\n  - run: ${bunCommand}\n    if: false\n  - run: ${nodeCommand}`;
+  const negativeStepIfExpression = `steps:\n  - run: ${bunCommand}\n    if: \${{ false }}\n  - run: ${nodeCommand}`;
+  const negativeStepContinueExpression = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    continue-on-error: \${{ true }}`;
+  const negativeJobIfExpression = `jobs:\n  test:\n    if: \${{ false }}\n    steps:\n      - run: ${bunCommand}\n      - run: ${nodeCommand}`;
+  const negativeJobContinueExpression = `jobs:\n  test:\n    continue-on-error: \${{ true }}\n    steps:\n      - run: ${bunCommand}\n      - run: ${nodeCommand}`;
+  const negativeJobIfBoolean = `jobs:\n  test:\n    if: false\n    steps:\n      - run: ${bunCommand}\n      - run: ${nodeCommand}`;
+  const negativeJobContinueBoolean = `jobs:\n  test:\n    continue-on-error: true\n    steps:\n      - run: ${bunCommand}\n      - run: ${nodeCommand}`;
+  const negativeDenylistAlongsideValid = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n  - run: node --check src/*.js`;
+  const denylistResult = workflowGuardPasses(negativeDenylistAlongsideValid);
   expect(workflowGuardPasses(positiveInline)).toBe(true);
   expect(workflowGuardPasses(positiveBlockWithSibling)).toBe(true);
   expect(workflowSteps(positiveBlockWithSibling)).toEqual([
@@ -267,6 +288,13 @@ test('CI guard parses YAML steps and rejects disabled or bypassed required check
   expect(workflowGuardPasses(negativeIfStringFalse)).toBe(false);
   expect(workflowGuardPasses(negativeNodeContinueOnError)).toBe(false);
   expect(workflowGuardPasses(negativeBunIfBooleanFalse)).toBe(false);
+  expect(workflowGuardPasses(negativeStepIfExpression)).toBe(false);
+  expect(workflowGuardPasses(negativeStepContinueExpression)).toBe(false);
+  expect(workflowGuardPasses(negativeJobIfExpression)).toBe(false);
+  expect(workflowGuardPasses(negativeJobContinueExpression)).toBe(false);
+  expect(workflowGuardPasses(negativeJobIfBoolean)).toBe(false);
+  expect(workflowGuardPasses(negativeJobContinueBoolean)).toBe(false);
+  expect(denylistResult).toBe(false);
 
   const adrDir = join(repoRoot, 'docs/adr');
   const adrFiles = (await readdir(adrDir)).filter(name => /^\d{4}-.+\.md$/.test(name));
