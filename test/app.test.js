@@ -336,7 +336,7 @@ test('Node server uses an isolated no-network environment, serves health, and ex
       if (ended) throw new Error(`Node server exited before listening: ${JSON.stringify(ended.ended)} ${stderr}`);
     }
     expect(port).toBeGreaterThan(0);
-    const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) });
+    const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000), proxy: false });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, installed: false, runtime: 'node' });
   } finally {

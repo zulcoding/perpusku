@@ -192,7 +192,7 @@ test('Node smoke concurrently isolates two DATA_DIR states and ephemeral ports o
         if (earlyExit) throw new Error(`isolated Node child exited early: ${JSON.stringify(earlyExit.value)} ${stderr}`);
       }
       expect(port).toBeGreaterThan(0);
-      const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) });
+      const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000), proxy: false });
       expect(health.status).toBe(200);
       expect(await health.json()).toEqual({ ok: true, installed: expectedInstalled, runtime: 'node' });
     } finally {
@@ -207,11 +207,13 @@ test('Node smoke concurrently isolates two DATA_DIR states and ephemeral ports o
     return port;
   };
 
-  const [emptyPort, installedPort] = await Promise.all([
+  const [empty, installed] = await Promise.allSettled([
     runSmoke(emptyDir, false),
     runSmoke(installedDir, true)
   ]);
-  expect(emptyPort).not.toBe(installedPort);
+  if (empty.status === 'rejected') throw empty.reason;
+  if (installed.status === 'rejected') throw installed.reason;
+  expect(empty.value).not.toBe(installed.value);
   expect(process.env.PORT).toBe(parentPort);
 });
 
@@ -228,7 +230,18 @@ test('records API rejects malformed titles with 400 and does not mutate storage'
 
 
 test('CI commands pinned in workflow docs', async () => {
-  const cmd='for file in src/*.js; do node --check "$file"; done';
-  const [wf,contrib,adr]=await Promise.all([readFile(join(repoRoot,'.github/workflows/ci.yml'),'utf8'),readFile(join(repoRoot,'CONTRIBUTING.md'),'utf8'),readFile(join(repoRoot,'docs/adr/0001-hono-bun-hostinger-first.md'),'utf8')]);
-  expect(wf).toContain('bun test'); expect(wf).toContain(cmd); expect(contrib).toContain(cmd); expect(adr).toContain(cmd);
+  const cmd = 'for file in src/*.js; do node --check "$file"; done';
+  const [wf, contrib, adr] = await Promise.all([
+    readFile(join(repoRoot, '.github/workflows/ci.yml'), 'utf8'),
+    readFile(join(repoRoot, 'CONTRIBUTING.md'), 'utf8'),
+    readFile(join(repoRoot, 'docs/adr/0001-hono-bun-hostinger-first.md'), 'utf8')
+  ]);
+  const runCommands = wf.split('\n')
+    .map(line => line.trim())
+    .filter(line => line.startsWith('run:'))
+    .map(line => line.slice('run:'.length).trim());
+  expect(runCommands).toContain('bun test');
+  expect(runCommands).toContain(cmd);
+  expect(contrib).toContain(cmd);
+  expect(adr).toContain(cmd);
 });
