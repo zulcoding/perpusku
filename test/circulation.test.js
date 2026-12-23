@@ -146,6 +146,40 @@ test('scan → preview → confirm persists checkout and return for exact copies
   await runDeskFlow(store, () => new FileStore(store.dir));
 }));
 
+test('active loan title and copy stay visible apart from the 20 most recent returns', () => withFile(async store => {
+  const { request } = await setup(store);
+  await addMember(request);
+  const borrowed = await store.addRecord({ title: 'Buku Masih Dipinjam', author: 'Penulis', kind: 'book', copies: 2 });
+  const data = await store.exportAll();
+  const returned = data.records.find(r => r.title === 'Contoh Buku Demo');
+  const memberId = data.members[0].id;
+  const borrowedCopy = `${borrowed.id}:2`;
+  data.loans = [
+    { id: randomUUID(), memberId, recordId: borrowed.id, copyNumber: 2, loanedAt: '2026-01-01T00:00:00.000Z', dueAt: '2026-01-15T00:00:00.000Z', returnedAt: null },
+    ...Array.from({ length: 21 }, (_, i) => ({
+      id: randomUUID(), memberId, recordId: returned.id, copyNumber: 1,
+      loanedAt: new Date(Date.UTC(2026, 0, i + 2)).toISOString(),
+      dueAt: new Date(Date.UTC(2026, 0, i + 16)).toISOString(),
+      returnedAt: new Date(Date.UTC(2026, 0, i + 2, 1)).toISOString()
+    }))
+  ];
+  await store.importAll(data, (await store.getConfigSnapshot()).gen);
+
+  for (const path of ['/sirkulasi?mode=pinjam&member=AG-001', '/sirkulasi?mode=kembali']) {
+    const response = await request(path);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html.includes('Buku Masih Dipinjam'), 'missing active loan title').toBe(true);
+    expect(html.includes(borrowedCopy), 'missing active copy code').toBe(true);
+    const active = html.match(/<section[^>]+aria-labelledby="active-loans-title"[^>]*>([\s\S]*?)<\/section>/)?.[1] || '';
+    const history = html.match(/<section[^>]+aria-labelledby="returned-loans-title"[^>]*>([\s\S]*?)<\/section>/)?.[1] || '';
+    expect(active).toContain(`<strong>Buku Masih Dipinjam</strong><small class="row-meta mono">${borrowedCopy}</small>`);
+    expect(active).not.toContain(`${returned.id}:1`);
+    expect(history.match(/<span class="badge">Kembali /g)).toHaveLength(20);
+    expect(history).not.toContain(borrowedCopy);
+  }
+}));
+
 async function checkRestore(store, reopen, { request, cookie }) {
   const record = (await store.listRecords()).find(r => r.title === 'Contoh Buku Demo');
   const copy = `${record.id}:1`;
@@ -249,6 +283,37 @@ test('FileStore serializes competing confirms and rejects an expired preview', (
   const confirmations = await Promise.all([commit(request, a), commit(request, b)]);
   expect(confirmations.map(response => response.status).sort()).toEqual([303, 409]);
   expect((await store.circulationSnapshot()).loans).toHaveLength(1);
+}));
+
+test('expired return confirmation keeps return scan mode and rescan closes the same loan', () => withFile(async store => {
+  const { request } = await setup(store);
+  await addMember(request);
+  const copy = `${(await store.listRecords())[0].id}:1`;
+  expect((await commit(request, await loanToken(request, copy))).status).toBe(303);
+  const [loan] = (await store.circulationSnapshot()).loans;
+  const pending = await returnToken(request, copy);
+
+  jest.useFakeTimers({ now: Date.now() + 5 * 60_000 + 1000 });
+  try {
+    const expired = await commit(request, pending);
+    expect(expired.status).toBe(409);
+    const retryForm = await expired.text();
+    expect(retryForm).toContain('Pindai ulang buku.');
+    expect(field(retryForm, 'mode')).toBe('kembali');
+    expect(retryForm).toContain('Pindai Barcode Buku');
+    expect(retryForm).toContain('id="scan" name="book"');
+    expect(retryForm).not.toContain('Pindai Kartu Anggota');
+    expect((await store.circulationSnapshot()).loans).toEqual([loan]);
+
+    const rescanned = await request('/sirkulasi/pindai', form({ csrf: field(retryForm, 'csrf'), mode: field(retryForm, 'mode'), book: copy }));
+    expect(rescanned.status).toBe(200);
+    const confirmation = await rescanned.text();
+    expect(confirmation).toContain('Konfirmasi Pengembalian');
+    const returned = await commit(request, field(confirmation, 'preview'));
+    expect(returned.status).toBe(303);
+    expect(returned.headers.get('location')).toBe(`/sirkulasi?mode=kembali&transaksi=${loan.id}`);
+    expect((await store.circulationSnapshot()).loans).toEqual([{ ...loan, returnedAt: expect.any(String) }]);
+  } finally { jest.useRealTimers(); }
 }));
 
 test('legacy file data loads without dropping records or creating fixture members', () => withFile(async store => {

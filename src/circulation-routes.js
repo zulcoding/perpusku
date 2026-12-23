@@ -5,6 +5,7 @@ import { circulationRevision } from './store.js';
 const modeOf = value => value === 'kembali' ? 'kembali' : 'pinjam';
 const scanPath = (mode, member) => `/sirkulasi?mode=${mode}${member ? `&member=${encodeURIComponent(member.code)}` : ''}`;
 const safeValue = value => typeof value === 'string' ? value.slice(0, 120) : '';
+const rescanPreview = () => new CirculationError(409, 'Konfirmasi kedaluwarsa atau data berubah. Pindai ulang buku.');
 
 export function registerCirculationRoutes(app, { store, guard, layout, icon, sign, matchesSignature }) {
   const csrfToken = g => sign(g.cfg.appSecret, JSON.stringify(['circulation-form', g.user, circulationRevision(g.cfg)]));
@@ -39,7 +40,7 @@ export function registerCirculationRoutes(app, { store, guard, layout, icon, sig
       throw new CirculationError(403, 'Konfirmasi tidak valid. Pindai ulang buku.');
     }
     const details = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (details.revision !== revision || details.expires <= Date.now()) throw new CirculationError(409, 'Konfirmasi kedaluwarsa atau data berubah. Pindai ulang buku.');
+    if (details.revision !== revision) throw rescanPreview();
     return details;
   }
   function deskFailure(c, g, snapshot, opts, e) {
@@ -80,6 +81,8 @@ export function registerCirculationRoutes(app, { store, guard, layout, icon, sig
     let details;
     try {
       details = readPreview(g, revision, form.preview);
+      // Keep verified scan context on expiry, but require a fresh confirmation to write.
+      if (details.expires <= Date.now()) throw rescanPreview();
       const checkout = details.mode === 'pinjam';
       const loan = checkout ? await store.checkout(details, revision) : await store.checkin(details.loanId, revision);
       return c.redirect(`${scanPath(details.mode, checkout && { code: details.memberCode })}&transaksi=${encodeURIComponent(loan.id)}`, 303);

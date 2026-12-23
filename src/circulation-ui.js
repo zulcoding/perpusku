@@ -12,10 +12,12 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   const modeHref = `/sirkulasi?mode=${mode}`;
   const showScan = !checkout || member;
   const person = member || (preview?.loan && byMember.get(preview.loan.memberId));
-  const active = loans.filter(isActive);
-  const recent = (checkout && member ? loans.filter(l => l.memberId === member.id) : loans)
-    .sort((a, b) => (b.returnedAt || b.loanedAt).localeCompare(a.returnedAt || a.loanedAt)).slice(0, 20);
+  const active = loans.filter(isActive).sort((a, b) => b.loanedAt.localeCompare(a.loanedAt));
+  const recentReturns = loans.filter(l => !isActive(l) && (!checkout || !member || l.memberId === member.id))
+    .sort((a, b) => b.returnedAt.localeCompare(a.returnedAt)).slice(0, 20);
   const row = l => `<tr><td><strong>${esc(byBook.get(l.recordId)?.title)}</strong><small class="row-meta mono">${esc(copyCode(l.recordId, l.copyNumber))}</small></td><td>${esc(byMember.get(l.memberId)?.name)}</td><td>${dateLabel(l.dueAt)}</td><td>${isActive(l) ? '<span class="badge accent">Dipinjam</span>' : `<span class="badge">Kembali ${dateLabel(l.returnedAt)}</span>`}</td></tr>`;
+  const loanSection = (id, title, entries, empty) => `<section class="card desk-history" aria-labelledby="${id}"><div class="section-head"><h3 id="${id}">${title}</h3><span class="badge">${entries.length} transaksi</span></div>
+    ${entries.length ? `<div class="table-wrap"><table><thead><tr><th>Buku</th><th>Anggota</th><th>Jatuh Tempo (WIB)</th><th>Status</th></tr></thead><tbody>${entries.map(row).join('')}</tbody></table></div>` : `<p class="text2">${empty}</p>`}</section>`;
   return `
     <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan scanner USB atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>
     ${error ? `<div class="notice danger" role="alert">${esc(error)}</div>` : ''}
@@ -35,8 +37,8 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
       ${person ? `<div class="member-cell"><span class="avatar">${icon('users')}</span><span><strong>${esc(person.name)}</strong><small class="mono">${esc(person.code)}</small></span></div><p class="text2">${active.filter(l => l.memberId === person.id).length} eksemplar sedang dipinjam.</p>${checkout ? '<a class="btn ghost" href="/sirkulasi?mode=pinjam">Ganti Anggota</a>' : ''}` : checkout ? `<p class="text2">${members.length ? 'Cari nama atau kode kartu di daftar anggota.' : 'Belum ada anggota. Buat kartu anggota sebelum meminjamkan buku.'}</p><a class="btn ghost" href="/anggota">${members.length ? 'Cari Anggota' : 'Tambah Anggota'} ${icon('arrow')}</a>` : '<p class="text2">Tidak perlu memindai kartu anggota. Kode eksemplar akan menemukan pinjaman aktifnya.</p>'}
       <div class="desk-help"><a href="/katalog">Lihat kode eksemplar di Katalog ${icon('arrow')}</a></div>
     </aside></div>
-    <section class="card desk-history"><div class="section-head"><h3>${checkout && member ? 'Riwayat Anggota' : 'Transaksi Terbaru'}</h3><span class="badge">${recent.length} transaksi</span></div>
-    ${recent.length ? `<div class="table-wrap"><table><thead><tr><th>Buku</th><th>Anggota</th><th>Jatuh Tempo (WIB)</th><th>Status</th></tr></thead><tbody>${recent.map(row).join('')}</tbody></table></div>` : '<p class="text2">Belum ada transaksi untuk ditampilkan.</p>'}</section>
+    ${loanSection('active-loans-title', 'Pinjaman Aktif', active, 'Tidak ada pinjaman aktif.')}
+    ${loanSection('returned-loans-title', checkout && member ? 'Riwayat Pengembalian Anggota' : 'Pengembalian Terbaru', recentReturns, 'Belum ada pengembalian untuk ditampilkan.')}
     <script>
       const scan = document.getElementById('scan');
       if (scan) document.addEventListener('keydown', event => {
