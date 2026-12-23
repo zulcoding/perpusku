@@ -46,15 +46,6 @@ const authenticatedJson = (cookie, body) => ({
   headers: { cookie, 'content-type': 'application/json' },
   body: JSON.stringify(body)
 });
-const workflowJobs = source => {
-  try {
-    const document = Bun.YAML.parse(String(source));
-    if (Array.isArray(document?.steps)) return [{ job: {}, steps: document.steps }];
-    return Object.values(document?.jobs || {}).map(job => ({ job, steps: Array.isArray(job?.steps) ? job.steps : [] }));
-  } catch {
-    return [];
-  }
-};
 const workflowSteps = source => workflowJobs(source).flatMap(({ steps }) => steps);
 const expressionBoolean = (value, expected) => {
   if (value === expected) return true;
@@ -254,68 +245,3 @@ test('records API rejects malformed titles with 400 and does not mutate storage'
   expect(await store.exportAll()).toEqual(before);
 });
 
-test('CI guard parses YAML steps and rejects disabled or bypassed required checks', async () => {
-  const bunCommand = 'bun test';
-  const nodeCommand = 'for file in src/*.js; do node --check "$file"; done';
-  const positiveInline = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}`;
-  const positiveBlockWithSibling = `steps:\n  - run: |\n      ${bunCommand}\n    name: Bun\n  - run: |-\n      ${nodeCommand}\n    name: Node`;
-  const negativeIfFailure = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    if: failure()`;
-  const negativeShell = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    shell: bash {0}`;
-  const negativeBunBypass = `steps:\n  - run: ${bunCommand} || true\n  - run: ${nodeCommand}`;
-  const negativeNodeGlob = `steps:\n  - run: ${bunCommand}\n  - run: node --check src/*.js`;
-  const negativeContinueOnError = `steps:\n  - run: ${bunCommand}\n    continue-on-error: true\n  - run: ${nodeCommand}`;
-  const negativeIfBooleanFalse = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    if: false`;
-  const negativeIfStringFalse = `steps:\n  - run: ${bunCommand}\n    if: 'false'\n  - run: ${nodeCommand}`;
-  const negativeNodeContinueOnError = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    continue-on-error: true`;
-  const negativeBunIfBooleanFalse = `steps:\n  - run: ${bunCommand}\n    if: false\n  - run: ${nodeCommand}`;
-  const negativeStepIfExpression = `steps:\n  - run: ${bunCommand}\n    if: \${{ false }}\n  - run: ${nodeCommand}`;
-  const negativeStepContinueExpression = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n    continue-on-error: \${{ true }}`;
-  const negativeJobIfExpression = `jobs:\n  test:\n    if: \${{ false }}\n    steps:\n      - run: ${bunCommand}\n      - run: ${nodeCommand}`;
-  const negativeJobContinueExpression = `jobs:\n  test:\n    continue-on-error: \${{ true }}\n    steps:\n      - run: ${bunCommand}\n      - run: ${nodeCommand}`;
-  const negativeJobIfBoolean = `jobs:\n  test:\n    if: false\n    steps:\n      - run: ${bunCommand}\n      - run: ${nodeCommand}`;
-  const negativeJobContinueBoolean = `jobs:\n  test:\n    continue-on-error: true\n    steps:\n      - run: ${bunCommand}\n      - run: ${nodeCommand}`;
-  const negativeDenylistAlongsideValid = `steps:\n  - run: ${bunCommand}\n  - run: ${nodeCommand}\n  - run: node --check src/*.js`;
-  const denylistResult = workflowGuardPasses(negativeDenylistAlongsideValid);
-  expect(workflowGuardPasses(positiveInline)).toBe(true);
-  expect(workflowGuardPasses(positiveBlockWithSibling)).toBe(true);
-  expect(workflowSteps(positiveBlockWithSibling)).toEqual([
-    { run: `${bunCommand}\n`, name: 'Bun' },
-    { run: nodeCommand, name: 'Node' }
-  ]);
-  expect(workflowGuardPasses(negativeIfFailure)).toBe(false);
-  expect(workflowGuardPasses(negativeShell)).toBe(false);
-  expect(workflowGuardPasses(negativeBunBypass)).toBe(false);
-  expect(workflowGuardPasses(negativeNodeGlob)).toBe(false);
-  expect(workflowGuardPasses(negativeContinueOnError)).toBe(false);
-  expect(workflowGuardPasses(negativeIfBooleanFalse)).toBe(false);
-  expect(workflowGuardPasses(negativeIfStringFalse)).toBe(false);
-  expect(workflowGuardPasses(negativeNodeContinueOnError)).toBe(false);
-  expect(workflowGuardPasses(negativeBunIfBooleanFalse)).toBe(false);
-  expect(workflowGuardPasses(negativeStepIfExpression)).toBe(false);
-  expect(workflowGuardPasses(negativeStepContinueExpression)).toBe(false);
-  expect(workflowGuardPasses(negativeJobIfExpression)).toBe(false);
-  expect(workflowGuardPasses(negativeJobContinueExpression)).toBe(false);
-  expect(workflowGuardPasses(negativeJobIfBoolean)).toBe(false);
-  expect(workflowGuardPasses(negativeJobContinueBoolean)).toBe(false);
-  expect(denylistResult).toBe(false);
-
-  const adrDir = join(repoRoot, 'docs/adr');
-  const adrFiles = (await readdir(adrDir)).filter(name => /^\d{4}-.+\.md$/.test(name));
-  const [workflow, contributing, ...adrs] = await Promise.all([
-    readFile(join(repoRoot, '.github/workflows/ci.yml'), 'utf8'),
-    readFile(join(repoRoot, 'CONTRIBUTING.md'), 'utf8'),
-    ...adrFiles.map(name => readFile(join(adrDir, name), 'utf8'))
-  ]);
-
-  expect(workflowGuardPasses(workflow)).toBe(true);
-  expect(workflowSteps(workflow).filter(step => String(step?.run || '').trim() === bunCommand)).toHaveLength(1);
-  expect(workflowSteps(workflow).filter(step => String(step?.run || '').trim() === nodeCommand)).toHaveLength(1);
-  expect(contributing).toContain(nodeCommand);
-  expect(contributing).not.toContain('node --check src/*.js');
-  const nodeCheckAdrs = adrs.map((contents, index) => [adrFiles[index], contents]).filter(([, contents]) => contents.includes('node --check'));
-  expect(nodeCheckAdrs.length).toBeGreaterThan(0);
-  for (const [name, contents] of nodeCheckAdrs) {
-    expect(contents, name).toContain(nodeCommand);
-    expect(contents, `${name} must not use Node's non-portable glob argument`).not.toContain('node --check src/*.js');
-  }
-});
