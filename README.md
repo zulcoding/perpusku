@@ -13,4 +13,5 @@ validate each row, skip duplicates, and report inserted/skipped/error totals. A 
 sample set is available from Katalog. Imported metadata is searchable and included in backups.
 No Bun-only APIs in core.
 Test: `bun test`. Distribution: `scripts/make-dist.sh` (source+lockfile zip for hPanel; deps installed by host build).
+Architecture decisions are documented in [`docs/adr/`](docs/adr/). Every PR that makes or changes an architecture decision must add or update the relevant ADR in the same PR; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 UI: PustakaKu design (Arena Option A, muse-ember-max, voted by Rizky 2026-12-23) — sidebar Dashboard/Sirkulasi/Katalog & OPAC/Anggota/Laporan/Pengaturan, profile switcher Pemda/Sekolah/Kecil, dark black/grey + light muted cream/brown, mobile bottom-nav, 3-step installer wizard. Circulation/member/report data is labeled demo until backend lands; catalog records + backup are real.

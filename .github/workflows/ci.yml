@@ -31,4 +31,4 @@ jobs:
         run: bun test
 
       - name: Check Node.js syntax
-        run: node --check src/*.js
+        run: for file in src/*.js; do node --check "$file"; done
