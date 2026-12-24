@@ -1,5 +1,7 @@
 /** @typedef {'pemda' | 'school' | 'small'} LibraryProfile */
-/** @typedef {{ installed?: boolean, profile?: LibraryProfile, libraryName?: string, appSecret?: string, circulationRevision?: string, [key: string]: unknown }} StoreConfig */
+/** @typedef {{ installed?: boolean, profile?: LibraryProfile, libraryName?: string, appSecret?: string, circulationRevision?: string, sessionEpoch?: string, [key: string]: unknown }} StoreConfig */
+/** @typedef {{ gen: number, sessionEpoch: string|undefined }} SessionFence */
+/** @typedef {SessionFence | number} WriteFence */
 /** @typedef {StoreConfig & { installed: true, profile: LibraryProfile, libraryName: string, appSecret: string }} InstalledConfig */
 /** @typedef {{ title: string, author: string, kind: string, publisher?: string|null, year?: number|null, isbn?: string|null, classification?: string|null, copies?: number }} RecordFields */
 /** @typedef {RecordFields & { copies: number }} ImportRecordFields */
@@ -15,34 +17,34 @@
 
 /**
  * First install creates the admin and demo record together; a repeat returns false.
- * Profile changes and restores invalidate the generation used by config writes.
- * A stale generation rejects with STALE; a profile mismatch with PROFILE_LOCKED.
+ * Profile changes, restores and session rotations invalidate the generation.
+ * Authenticated writes use the generation and epoch from the config that verified
+ * the session. The store checks both atomically with the write; trusted callers
+ * can pass just a generation. A stale fence rejects with STALE; a profile
+ * mismatch rejects with PROFILE_LOCKED.
  * @typedef {object} SetupPort
  * @property {() => Promise<StoreConfig>} getConfig Empty before installation.
  * @property {() => Promise<{config: StoreConfig, gen: number}>} getConfigSnapshot Read config and its generation together.
  * @property {(config: InstalledConfig, username: string, passwordHash: string, demo: DemoRecord) => Promise<boolean>} install
  * @property {(username: string) => Promise<AdminCredentials|null>} findAdmin
- * @property {(fields: Partial<StoreConfig>, gen?: number, expectedProfile?: LibraryProfile) => Promise<void>} updateConfigFields
+ * @property {(fields: Partial<StoreConfig>, fence?: WriteFence, expectedProfile?: LibraryProfile) => Promise<void>} updateConfigFields
  */
 
 /**
- * Record writes currently use the instance fence, not necessarily the persisted
- * config generation (MySqlStore). The app reads it as `store.generation ?? 0`.
  * @typedef {object} CatalogPort
- * @property {number} [generation] Adapter-local generation, read-only to callers.
  * @property {() => Promise<CatalogRecord[]>} listRecords No ordering guarantee across adapters.
- * @property {(fields: RecordFields, gen?: number) => Promise<CatalogRecord>} addRecord Omitted copies means one copy, whether left absent or stored as 1.
- * @property {(rows: (ImportRecordFields & {_row: number})[], gen?: number) => Promise<{inserted: number, skipped: {row: number, reason: string}[]}>} importRecords
+ * @property {(fields: RecordFields, fence?: WriteFence) => Promise<CatalogRecord>} addRecord Omitted copies means one copy, whether left absent or stored as 1.
+ * @property {(rows: (ImportRecordFields & {_row: number})[], fence?: WriteFence) => Promise<{inserted: number, skipped: {row: number, reason: string}[]}>} importRecords Each chunk commits separately under the same fence.
  */
 
 /**
- * Mutations reject stale circulation revisions with STALE, independently of the
- * generation fence. Checkout/checkin each validate and commit as one operation.
+ * Mutations reject stale circulation revisions or write fences with STALE.
+ * Checkout/checkin each validate and commit as one operation.
  * @typedef {object} CirculationPort
  * @property {() => Promise<CirculationSnapshot>} circulationSnapshot Consistent view; revision is null before install.
- * @property {(input: {code: string, name: string}, revision: string) => Promise<Member>} createMember
- * @property {(input: CheckoutInput, revision: string) => Promise<Loan>} checkout
- * @property {(id: string, revision: string) => Promise<Loan>} checkin
+ * @property {(input: {code: string, name: string}, revision: string, fence?: WriteFence) => Promise<Member>} createMember
+ * @property {(input: CheckoutInput, revision: string, fence?: WriteFence) => Promise<Loan>} checkout
+ * @property {(id: string, revision: string, fence?: WriteFence) => Promise<Loan>} checkin
  */
 
 /**
@@ -51,12 +53,12 @@
  * both the generation and the circulation revision. Legacy payloads omit both arrays.
  * @typedef {object} BackupPort
  * @property {() => Promise<StoreBackup>} exportAll
- * @property {(data: StoreBackup|LegacyBackup, gen?: number) => Promise<void>} importAll
+ * @property {(data: StoreBackup|LegacyBackup, fence?: WriteFence) => Promise<void>} importAll
  */
 
 /** @typedef {SetupPort & CatalogPort & CirculationPort & BackupPort} Store */
 
-/** @type {readonly (Exclude<keyof Store, 'generation'>)[]} */
+/** @type {readonly (keyof Store)[]} */
 const requiredMethods = [
   'getConfig', 'getConfigSnapshot', 'install', 'findAdmin', 'updateConfigFields',
   'listRecords', 'addRecord', 'importRecords',

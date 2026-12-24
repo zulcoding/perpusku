@@ -487,6 +487,41 @@ test('confirmed profile reset preserves circulation data and updates the public 
   expect((await commit(request, await returnToken(request, copy))).status).toBe(303);
 }));
 
+for (const mode of ['pinjam', 'kembali']) {
+  test(`logout before ${mode} commits rejects the write and invalidates the old preview`, () => withFile(async store => {
+    const { app, request } = await setup(store);
+    await addMember(request);
+    const book = await addLoanBook(store);
+    const code = `${book.id}:1`;
+    if (mode === 'kembali') expect((await commit(request, await loanToken(request, code))).status).toBe(303);
+    const token = await (mode === 'pinjam' ? loanToken(request, code) : returnToken(request, code));
+    const before = await store.circulationSnapshot();
+    const method = mode === 'pinjam' ? 'checkout' : 'checkin';
+    const write = store[method].bind(store);
+    const { promise: atWrite, resolve: reachedWrite } = Promise.withResolvers();
+    const { promise: pending, resolve: resumeWrite } = Promise.withResolvers();
+    store[method] = async (...args) => { reachedWrite(); await pending; return write(...args); };
+    const confirmation = commit(request, token);
+    try {
+      await Promise.race([atWrite, confirmation.then(r => { throw new Error(`Confirmation never reached store: ${r.status}`); })]);
+      const otherDevice = await app.request('/login', form(installFields));
+      expect(otherDevice.status).toBe(302);
+      const cookie = otherDevice.headers.get('set-cookie').split(';')[0];
+      expect((await app.request('/logout', { ...form({}), headers: { cookie } })).status).toBe(303);
+    } finally { resumeWrite(); }
+    expect((await confirmation).status).toBe(409);
+    expect(await store.circulationSnapshot()).toEqual(before);
+    const response = await app.request('/login', form(installFields));
+    expect(response.status).toBe(302);
+    const cookie = response.headers.get('set-cookie').split(';')[0];
+    const fresh = (path, opts) => app.request(path, { ...opts, headers: { cookie } });
+    expect((await commit(fresh, token)).status).toBe(403);
+    expect(await store.circulationSnapshot()).toEqual(before);
+    const refreshed = await (mode === 'pinjam' ? loanToken(fresh, code) : returnToken(fresh, code));
+    expect((await commit(fresh, refreshed)).status).toBe(303);
+  }));
+}
+
 test('FileStore serializes competing confirms and rejects an expired preview', () => withFile(async store => {
   const { request } = await setup(store);
   await addMember(request);

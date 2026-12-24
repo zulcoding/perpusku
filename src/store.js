@@ -9,8 +9,11 @@ export const verifyPw = (pw, stored) => { try { const [, s, h] = stored.split(':
 
 export const PROFILES = ['pemda', 'school', 'small'];
 const storeError = (code, message) => Object.assign(new Error(message), { code });
-function checkGeneration(expected, current) {
-  if (expected !== undefined && expected !== current) throw storeError('STALE', 'stale generation');
+function checkWriteFence(fence, gen, config) {
+  if (fence === undefined) return;
+  if (typeof fence === 'number' ? fence !== gen : fence.gen !== gen || fence.sessionEpoch !== config.sessionEpoch) {
+    throw storeError('STALE', 'stale generation');
+  }
 }
 function checkProfile(config, expected) {
   if (expected !== undefined && config.profile !== expected) throw storeError('PROFILE_LOCKED', 'profile locked');
@@ -73,22 +76,23 @@ export class FileStore {
       this.data = { members: [], loans: [], ...data }; return this.data; })().finally(() => { this.loading = null; });
     return this.loading; }
   async persist(data) { const tmp = `${this.file}.${randomUUID()}.tmp`; await writeFile(tmp, JSON.stringify(data, null, 2)); await rename(tmp, this.file); }
-  async mutate(fn, expectedGen, invalidate = false) { return this.serialize(async () => {
-    checkGeneration(expectedGen, this.generation);
-    const cur = await this.load(); const next = structuredClone(cur);
+  async mutate(fn, fence, invalidate = false) { return this.serialize(async () => {
+    const cur = await this.load();
+    checkWriteFence(fence, this.generation, cur.config);
+    const next = structuredClone(cur);
     const out = fn(next); await this.persist(next); this.data = next;
     if (invalidate) this.generation++;
     return out; }); }
   async getConfigSnapshot() { await this.load(); return { config: structuredClone(this.data.config), gen: this.generation }; }
   async getConfig() { return (await this.getConfigSnapshot()).config; }
-  async updateConfigFields(fields, gen, expectedProfile) {
-    await this.mutate(d => { d.config = mergeConfig(d.config, fields, expectedProfile); }, gen, fencesConfigWrites(fields));
+  async updateConfigFields(fields, fence, expectedProfile) {
+    await this.mutate(d => { d.config = mergeConfig(d.config, fields, expectedProfile); }, fence, fencesConfigWrites(fields));
   }
   async createAdmin(username, passwordHash) { await this.mutate(d => { d.admins = [{ id: randomUUID(), username, passwordHash }]; }); }
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
   async listRecords() { return structuredClone((await this.load()).records); }
-  async addRecord(r, gen) { return this.mutate(d => { const rec = { id: randomUUID(), ...r }; d.records.push(rec); return rec; }, gen); }
-  async importRecords(rows, gen) { return this.mutate(d => {
+  async addRecord(r, fence) { return this.mutate(d => { const rec = { id: randomUUID(), ...r }; d.records.push(rec); return rec; }, fence); }
+  async importRecords(rows, fence) { return this.mutate(d => {
     const keys = new Set(d.records.map(recordKey)); let inserted = 0; const skipped = [];
     for (const input of rows) {
       const { _row, ...record } = input; const key = recordKey(record);
@@ -96,7 +100,7 @@ export class FileStore {
       d.records.push({ id: randomUUID(), ...record }); keys.add(key); inserted++;
     }
     return { inserted, skipped };
-  }, gen); }
+  }, fence); }
   async install(config, username, passwordHash, demo) { return this.mutate(d => {
     if (d.config.installed) return false;
     d.admins = [{ id: randomUUID(), username, passwordHash }];
@@ -105,23 +109,23 @@ export class FileStore {
     const { config, records, members, loans } = await this.load();
     return structuredClone({ records, members, loans, revision: config.installed ? circulationRevision(config) : null });
   }
-  async createMember(input, revision) { return this.mutate(d => {
+  async createMember(input, revision, fence) { return this.mutate(d => {
     checkRevision(d.config, revision);
     const member = registerMember(d.members, input); d.members.push(member); return member;
-  }); }
-  async checkout(input, revision) { return this.mutate(d => {
+  }, fence); }
+  async checkout(input, revision, fence) { return this.mutate(d => {
     checkRevision(d.config, revision);
     const loan = checkoutCopy(d, input); d.loans.push(loan); return loan;
-  }); }
-  async checkin(id, revision) { return this.mutate(d => {
+  }, fence); }
+  async checkin(id, revision, fence) { return this.mutate(d => {
     checkRevision(d.config, revision);
     const loan = returnLoan(d.loans, id); d.loans[d.loans.findIndex(l => l.id === id)] = loan; return loan;
-  }); }
+  }, fence); }
   async exportAll() { const data = structuredClone(await this.load()); return { ...data, config: backupConfig(data.config) }; }
-  async importAll(d, gen) { validateBackup(d); const next = structuredClone({ members: [], loans: [], ...d });
+  async importAll(d, fence) { validateBackup(d); const next = structuredClone({ members: [], loans: [], ...d });
     await this.serialize(async () => {
-      checkGeneration(gen, this.generation);
       const { config } = await this.load();
+      checkWriteFence(fence, this.generation, config);
       checkProfile(config, next.config.profile);
       next.config = restoredConfig(next.config, config);
       await this.persist(next); this.data = next; this.generation++;
@@ -145,12 +149,13 @@ const writeMysqlConfig = (conn, key, value) => conn.query('INSERT INTO app_confi
 const SELECT_RECORDS = 'SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies FROM records';
 const SELECT_MEMBERS = 'SELECT id,code,name,created_at AS createdAt FROM members';
 const SELECT_LOANS = 'SELECT id,member_id AS memberId,record_id AS recordId,copy_number AS copyNumber,loaned_at AS loanedAt,due_at AS dueAt,returned_at AS returnedAt FROM loans';
+const insertRecord = (conn, r) => conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies ?? 1]);
 const insertMember = (conn, m) => conn.query('INSERT INTO members (id,code,name,created_at) VALUES(?,?,?,?)', [m.id, m.code, m.name, m.createdAt]);
 const insertLoan = (conn, l) => conn.query('INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,?)', [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt, isActive(l) ? l.copyNumber : null]);
 const configValue = rows => rows[0] ? (typeof rows[0].v === 'string' ? JSON.parse(rows[0].v) : rows[0].v) : {};
 
 export class MySqlStore {
-  constructor(url) { this.url = url; this.pool = null; this.ready = null; this.generation = 0; this.queue = Promise.resolve(); }
+  constructor(url) { this.url = url; this.pool = null; this.ready = null; this.queue = Promise.resolve(); }
   serialize(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
   async db() {
     if (!this.ready) this.ready = (async () => {
@@ -184,41 +189,43 @@ export class MySqlStore {
     const [rows] = await (await this.db()).query(configSnapshotQuery);
     return decodeConfigSnapshot(rows);
   }
-  async writeConfigTransaction(gen, invalidate, write) { return this.serialize(async () => {
+  async fencedWrite(fence, invalidate, write) { return this.serialize(async () => {
     const conn = await (await this.db()).getConnection();
     try {
       await conn.beginTransaction();
-      // Lock the installed config first; all config writes take this same lock.
+      // Hold the same lock as logout/restore until the write commits, even across workers.
       const [main] = await conn.query("SELECT k, v FROM app_config WHERE k='main' FOR UPDATE");
-      // Persist the generation separately from backups so other workers see it too.
       const [generation] = await conn.query("SELECT k, v FROM app_config WHERE k='generation' FOR UPDATE");
       const current = decodeConfigSnapshot([...main, ...generation]);
-      checkGeneration(gen, current.gen);
-      await write(conn, current.config);
+      checkWriteFence(fence, current.gen, current.config);
+      const result = await write(conn, current.config);
       if (invalidate) await writeMysqlConfig(conn, 'generation', current.gen + 1);
       await conn.commit();
-      if (invalidate) this.generation++; // Local fence for existing record operations.
+      return result;
     } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
   }); }
-  async updateConfigFields(fields, gen, expectedProfile) {
-    await this.writeConfigTransaction(gen, fencesConfigWrites(fields), (conn, config) =>
+  async updateConfigFields(fields, fence, expectedProfile) {
+    await this.fencedWrite(fence, fencesConfigWrites(fields), (conn, config) =>
       writeMysqlConfig(conn, 'main', mergeConfig(config, fields, expectedProfile)));
   }
   async createAdmin(u, h) { const db = await this.db(); await db.query('DELETE FROM admins'); await db.query('INSERT INTO admins VALUES(?,?,?)', [randomUUID(), u, h]); }
   async findAdmin(u) { const [r] = await (await this.db()).query('SELECT username, password_hash AS passwordHash FROM admins WHERE username=?', [u]); return r[0] || null; }
   async listRecords() { const [r] = await (await this.db()).query(`${SELECT_RECORDS} ORDER BY title`); return r; }
-  async addRecord(r, gen) { if (gen !== undefined && gen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' }); const rec = { id: randomUUID(), copies: 1, ...r }; await (await this.db()).query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [rec.id, rec.title, rec.author, rec.kind, rec.publisher || null, rec.year || null, rec.isbn || null, rec.classification || null, rec.copies]); return rec; }
-  async importRecords(rows, gen) { return this.serialize(async () => {
-    if (gen !== undefined && gen !== this.generation) throw Object.assign(new Error('stale generation'), { code: 'STALE' });
-    const db = await this.db(); const conn = await db.getConnection();
-    try { await conn.beginTransaction(); const [current] = await conn.query('SELECT title,author,isbn FROM records'); const keys = new Set(current.map(recordKey)); let inserted = 0; const skipped = [];
-      for (const input of rows) { const { _row, ...record } = input; const key = recordKey(record);
-        if (keys.has(key)) { skipped.push({ row: _row, reason: 'duplikat ISBN atau judul/pengarang' }); continue; }
-        await conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [randomUUID(), record.title, record.author, record.kind, record.publisher || null, record.year || null, record.isbn || null, record.classification || null, record.copies]);
-        keys.add(key); inserted++;
-      }
-      await conn.commit(); return { inserted, skipped };
-    } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+  async addRecord(r, fence) { return this.fencedWrite(fence, false, async conn => {
+    const rec = { id: randomUUID(), copies: 1, ...r };
+    await insertRecord(conn, rec);
+    return rec;
+  }); }
+  async importRecords(rows, fence) { return this.fencedWrite(fence, false, async conn => {
+    const [current] = await conn.query('SELECT title,author,isbn FROM records');
+    const keys = new Set(current.map(recordKey)); let inserted = 0; const skipped = [];
+    for (const { _row, ...record } of rows) {
+      const key = recordKey(record);
+      if (keys.has(key)) { skipped.push({ row: _row, reason: 'duplikat ISBN atau judul/pengarang' }); continue; }
+      await insertRecord(conn, { id: randomUUID(), ...record });
+      keys.add(key); inserted++;
+    }
+    return { inserted, skipped };
   }); }
   async install(config, username, passwordHash, demo) { const db = await this.db(); const conn = await db.getConnection();
     try { await conn.beginTransaction();
@@ -231,31 +238,24 @@ export class MySqlStore {
       await conn.query('INSERT INTO records (id,title,author,kind,copies) VALUES(?,?,?,?,?)', [randomUUID(), demo.title, demo.author, demo.kind, 1]);
       await conn.query("INSERT INTO app_config(k,v) VALUES('main',?) ON DUPLICATE KEY UPDATE v=VALUES(v)", [JSON.stringify(config)]);
       await conn.commit(); return true; } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); } }
-  // The main config row serializes circulation and restore even across pool/process boundaries.
-  async circulate(revision, fn) { return this.serialize(async () => {
-    const conn = await (await this.db()).getConnection();
-    try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query("SELECT v FROM app_config WHERE k='main' FOR UPDATE");
-      checkRevision(configValue(rows), revision);
-      const result = await fn(conn);
-      await conn.commit(); return result;
-    } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+  async circulate(revision, fence, fn) { return this.fencedWrite(fence, false, (conn, config) => {
+    checkRevision(config, revision);
+    return fn(conn);
   }); }
-  async createMember(input, revision) { return this.circulate(revision, async conn => {
+  async createMember(input, revision, fence) { return this.circulate(revision, fence, async conn => {
     const member = registerMember([], input);
     try { await insertMember(conn, member); }
     catch (e) { if (e.code === 'ER_DUP_ENTRY') throw new CirculationError(409, 'Kode kartu sudah digunakan.'); throw e; }
     return member;
   }); }
-  async checkout(input, revision) { return this.circulate(revision, async conn => {
+  async checkout(input, revision, fence) { return this.circulate(revision, fence, async conn => {
     const [members] = await conn.query(`${SELECT_MEMBERS} WHERE id=?`, [input.memberId]);
     const [records] = await conn.query(`${SELECT_RECORDS} WHERE id=?`, [input.recordId]);
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=? OR (record_id=? AND copy_number=?)`, [input.loanId, input.recordId, input.copyNumber]);
     const loan = checkoutCopy({ members, records, loans }, input);
     await insertLoan(conn, loan); return loan;
   }); }
-  async checkin(id, revision) { return this.circulate(revision, async conn => {
+  async checkin(id, revision, fence) { return this.circulate(revision, fence, async conn => {
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=?`, [id]);
     const loan = returnLoan(loans, id);
     await conn.query('UPDATE loans SET returned_at=?,active_copy=NULL WHERE id=?', [loan.returnedAt, loan.id]); return loan;
@@ -280,15 +280,15 @@ export class MySqlStore {
   }
   async circulationSnapshot() { return this.snapshot(); }
   async exportAll() { return this.snapshot(true); }
-  async importAll(d, gen) {
+  async importAll(d, fence) {
     validateBackup(d); const next = structuredClone(d);
-    await this.writeConfigTransaction(gen, true, async (conn, config) => {
+    await this.fencedWrite(fence, true, async (conn, config) => {
       checkProfile(config, next.config.profile);
       await writeMysqlConfig(conn, 'main', restoredConfig(next.config, config));
       await conn.query('DELETE FROM loans'); await conn.query('DELETE FROM members');
       await conn.query('DELETE FROM admins'); await conn.query('DELETE FROM records');
       for (const a of next.admins) await conn.query('INSERT INTO admins VALUES(?,?,?)', [a.id, a.username, a.passwordHash]);
-      for (const r of next.records) await conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies || 1]);
+      for (const r of next.records) await insertRecord(conn, r);
       for (const member of next.members ?? []) await insertMember(conn, member);
       for (const loan of next.loans ?? []) await insertLoan(conn, loan);
     });

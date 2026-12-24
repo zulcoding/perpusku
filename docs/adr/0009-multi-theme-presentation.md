@@ -20,7 +20,9 @@ Each theme has its own landing partial. Catalog data, filters and ordering, stat
 
 ## Staff sign-out
 
-Staff headers include a POST-only sign-out form. A valid `POST /logout` rotates a random installation-wide `config.sessionEpoch` in the existing config transaction, expires the session cookie and redirects to `/login?keluar=1`. **This signs out every device**, not just the current browser. GET does not mutate state; missing or stale cookies do not rotate the epoch. Existing installs retain legacy cookies until their first rotation. The generation fence makes concurrent logout requests revalidate their sessions before retrying. The epoch is internal, omitted from backups, and never rolled back by restore; a restore that changes the installation signing secret also rotates the epoch. No schema, storage port or backup payload migration is required.
+Staff headers include a POST-only **Keluar dari semua perangkat** form. A valid `POST /logout` rotates a random installation-wide `config.sessionEpoch` in the existing config transaction, expires the session cookie and redirects to `/login?keluar=1`. GET does not mutate state; missing or stale cookies do not rotate the epoch. Existing installs retain legacy cookies until their first rotation. The generation fence makes concurrent logout requests revalidate their sessions before retrying. The epoch is internal, omitted from backups, and never rolled back by restore; a restore that changes the installation signing secret also rotates the epoch. No schema or backup migration is required.
+
+Authenticated mutations capture the config generation and the epoch from the same snapshot used to check the session, before reading the body. The store checks them within the serialized write; MySQL uses the same config row lock as logout across workers. A write that commits ahead of logout stands, but a pending write with the old fence returns 409. Circulation previews are also bound to the session epoch, so signing in again requires a fresh preview.
 
 ## Alternatives rejected
 

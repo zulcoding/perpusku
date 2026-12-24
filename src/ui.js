@@ -49,7 +49,8 @@ const menuToggle = `<button type="button" class="ghost menu-toggle" aria-expande
 const MENU_JS = `<script>{const button=document.querySelector('.menu-toggle');button.hidden=false;button.addEventListener('click',()=>button.setAttribute('aria-expanded',String(button.getAttribute('aria-expanded')!=='true')));}</script>`;
 const brand = name => `<a class="logo" href="/"><span class="logo-mark">${icon('library')}</span><span class="brand">${esc(name)}<small>PustakaKu</small></span></a>`;
 const skipLink = '<a class="skip-link" href="#content">Lewati ke konten</a>';
-const logoutForm = `<form class="staff-logout" method="post" action="/logout"><button class="ghost" type="submit">${icon('logout')} Keluar</button></form>`;
+const logoutLabel = 'Keluar dari semua perangkat';
+const logoutForm = `<form class="staff-logout" method="post" action="/logout"><button class="ghost" type="submit" title="${logoutLabel}" aria-label="${logoutLabel}">${icon('logout')} <span>${logoutLabel}</span></button></form>`;
 export const siteFrame = (header, content) => `${skipLink}<div class="site-frame">${header}<div class="site-body">${content}</div></div>${MENU_JS}`;
 
 export function publicHeader(cfg, active) {

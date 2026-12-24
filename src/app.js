@@ -13,7 +13,7 @@ import { dashboardView, reportsView } from './staff-ui.js';
 import { esc, icon, initials, publicHeader, shell, siteFrame, staffLayout, themeButton } from './ui.js';
 
 const PROFILE_LOCKED = 'Jenis perpustakaan terkunci. Gunakan Reset Jenis Perpustakaan di Pengaturan untuk mengubahnya.';
-const STALE_CONFIG = 'Pengaturan telah berubah karena pemulihan atau reset jenis. Muat ulang halaman dan coba lagi.';
+const STALE_CONFIG = 'Sesi atau pengaturan telah berubah. Muat ulang halaman dan coba lagi.';
 const PROFILE_LABEL = { pemda: 'Pemda / Dinas', school: 'Sekolah', small: 'Kecil / Desa' };
 const PROFILE_DESC = {
   pemda: 'Untuk perpustakaan daerah, dinas, dan umum. Anggota: ASN, mahasiswa, masyarakat umum.',
@@ -56,11 +56,15 @@ export function createApp(store = makeStore(), env = process.env) {
     return matchesSignature(sig, signSession(cfg, user)) ? user : null;
   }
   async function sessionUser(c) { return userForConfig(c, await store.getConfig()); }
-  async function guard(c) {
+  async function sessionSnapshot(c) {
     const { config: cfg, gen } = await store.getConfigSnapshot();
-    if (!cfg.installed) return { redirect: c.redirect('/install') };
-    const user = userForConfig(c, cfg); if (!user) return { redirect: c.redirect('/login') };
-    return { cfg, user, gen };
+    return { cfg, user: userForConfig(c, cfg), fence: { gen, sessionEpoch: cfg.sessionEpoch } };
+  }
+  async function guard(c) {
+    const g = await sessionSnapshot(c);
+    if (!g.cfg.installed) return { redirect: c.redirect('/install') };
+    if (!g.user) return { redirect: c.redirect('/login') };
+    return g;
   }
   registerCirculationRoutes(app, { store, guard, layout, sign, matchesSignature });
   app.get('/health', async c => { const cfg = await store.getConfig(); return c.json({ ok: true, installed: !!cfg.installed, runtime: typeof Bun !== 'undefined' ? 'bun' : 'node' }); });
@@ -109,9 +113,9 @@ export function createApp(store = makeStore(), env = process.env) {
     c.header('Cache-Control', 'no-store');
     if (isCrossOrigin(c)) return c.text('Forbidden', 403);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const { config, gen } = await store.getConfigSnapshot();
-      if (userForConfig(c, config)) {
-        try { await store.updateConfigFields({ sessionEpoch: randomUUID() }, gen, config.profile); }
+      const { cfg, user, fence } = await sessionSnapshot(c);
+      if (user) {
+        try { await store.updateConfigFields({ sessionEpoch: randomUUID() }, fence, cfg.profile); }
         catch (e) {
           if (e.code === 'STALE') continue; // Revalidate; a concurrent logout may already have done it.
           throw e;
@@ -165,8 +169,8 @@ export function createApp(store = makeStore(), env = process.env) {
     <div class="field"><label for="resetPassword">Kata sandi admin saat ini</label><input id="resetPassword" name="password" type="password" autocomplete="current-password" required></div><div class="field"><label class="confirm-reset"><input type="checkbox" name="confirm" value="yes" required> Saya mengonfirmasi perubahan jenis perpustakaan.</label></div><button class="primary">Reset Jenis Perpustakaan</button></form></details></div></div>
     <div>${themePicker(g.cfg)}<div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
   });
-  async function saveConfig(c, fields, gen, expectedProfile) {
-    try { await store.updateConfigFields(fields, gen, expectedProfile); }
+  async function saveConfig(c, fields, { fence, cfg }) {
+    try { await store.updateConfigFields(fields, fence, cfg.profile); }
     catch (e) {
       if (e.code === 'PROFILE_LOCKED') return c.text(PROFILE_LOCKED, 409);
       if (e.code === 'STALE') return c.text(STALE_CONFIG, 409);
@@ -185,7 +189,7 @@ export function createApp(store = makeStore(), env = process.env) {
       fields[key] = f[key].trim().slice(0, max);
     }
     if (!fields.libraryName) return c.text('Nama perpustakaan wajib diisi.', 400);
-    return saveConfig(c, fields, g.gen, g.cfg.profile);
+    return saveConfig(c, fields, g);
   });
   app.post('/pengaturan/tema', async c => {
     if (isCrossOrigin(c)) return c.text('Forbidden', 403);
@@ -193,7 +197,7 @@ export function createApp(store = makeStore(), env = process.env) {
     const f = await c.req.parseBody({ all: true }).catch(() => null);
     const theme = THEMES.find(theme => theme.id === f?.theme);
     if (!theme) return c.text('Tema tidak valid.', 400);
-    return saveConfig(c, { theme: theme.id }, g.gen, g.cfg.profile);
+    return saveConfig(c, { theme: theme.id }, g);
   });
   app.post('/pengaturan/reset-jenis', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;
@@ -202,22 +206,37 @@ export function createApp(store = makeStore(), env = process.env) {
     if (!PROFILES.includes(f.newProfile) || f.newProfile === g.cfg.profile) return c.text('Pilih jenis perpustakaan baru yang berbeda.', 400);
     const admin = await store.findAdmin(g.user);
     if (!admin || typeof f.password !== 'string' || !verifyPw(f.password, admin.passwordHash)) return c.text('Kata sandi admin salah.', 403);
-    return saveConfig(c, { profile: f.newProfile }, g.gen, g.cfg.profile);
+    return saveConfig(c, { profile: f.newProfile }, g);
   });
-  async function importBooks(c, rows) {
-    const errors = [], valid = [];
+  async function importBooks(c, rows, { cfg, fence }) {
+    const errors = [], valid = [], skipped = [];
     rows.forEach((row, index) => { const normalized = normalizeBook(row, row?._row || index + 1); if (normalized.error) errors.push(normalized.error); else valid.push(normalized.record); });
-    const gen = store.generation ?? 0; let inserted = 0, skipped = [];
-    for (let offset = 0; offset < valid.length; offset += IMPORT_CHUNK_SIZE) {
-      const result = await store.importRecords(valid.slice(offset, offset + IMPORT_CHUNK_SIZE), gen);
-      inserted += result.inserted; skipped = skipped.concat(result.skipped);
+    let inserted = 0, stale = false;
+    try {
+      for (let offset = 0; offset < valid.length; offset += IMPORT_CHUNK_SIZE) {
+        const result = await store.importRecords(valid.slice(offset, offset + IMPORT_CHUNK_SIZE), fence);
+        inserted += result.inserted; skipped.push(...result.skipped);
+      }
+    } catch (e) {
+      if (e.code !== 'STALE') throw e;
+      stale = true;
     }
     const report = { total: rows.length, valid: valid.length, inserted, skipped: skipped.length, errors: errors.length, details: { skipped: skipped.slice(0, 100), errors: errors.slice(0, 100) } };
-    if (c.req.query('redirect') === '1') return c.redirect(`/katalog?imported=${inserted}&skipped=${skipped.length}&errors=${errors.length}&import=1`);
+    const redirect = c.req.query('redirect') === '1';
+    if (stale) {
+      const unprocessed = valid.length - inserted - skipped.length;
+      const error = 'Impor dihentikan karena sesi atau pengaturan berubah.';
+      c.header('Cache-Control', 'no-store');
+      // A redirect could hide the report now that the uploading session is no longer staff.
+      if (redirect) return c.html(shell('Impor dihentikan', `<main class="wrap content" id="content"><div class="card"><h1>Impor dihentikan</h1><p>${error}</p><p>${inserted} baris disimpan sebelum impor dihentikan; ${unprocessed} baris valid belum diproses.</p><p>${skipped.length} duplikat dilewati; ${errors.length} baris tidak valid.</p><a class="btn primary" href="/katalog?import=1">Kembali ke Koleksi</a></div></main>`, cfg.theme), 409);
+      return c.json({ ...report, code: 'STALE', error, unprocessed }, 409);
+    }
+    if (redirect) return c.redirect(`/katalog?imported=${inserted}&skipped=${skipped.length}&errors=${errors.length}&import=1`);
     return c.json(report, errors.length && !inserted ? 422 : 200);
   }
   app.post('/api/books/import', async c => {
-    if (!await sessionUser(c)) return c.text('unauthorized', 401);
+    const session = await sessionSnapshot(c);
+    if (!session.user) return c.text('unauthorized', 401);
     const declaredSize = Number(c.req.header('content-length') || 0); if (declaredSize > IMPORT_LIMIT_BYTES) return c.json({ error: 'berkas terlalu besar (maks. 2 MB)' }, 413);
     const type = c.req.header('content-type') || ''; let content = '', format = '';
     if (type.includes('multipart/form-data')) {
@@ -229,14 +248,22 @@ export function createApp(store = makeStore(), env = process.env) {
       content = await c.req.text(); if (Buffer.byteLength(content) > IMPORT_LIMIT_BYTES) return c.json({ error: 'berkas terlalu besar (maks. 2 MB)' }, 413); format = type;
     }
     let rows; try { rows = parseImport(content, format); } catch (e) { return c.json({ error: e.message }, 400); }
-    try { return await importBooks(c, rows); } catch (e) { return c.text(e.code === 'STALE' ? 'stale generation' : 'storage error', e.code === 'STALE' ? 409 : 500); }
+    return importBooks(c, rows, session);
   });
   app.post('/api/books/seed', async c => {
-    if (!await sessionUser(c)) return c.text('unauthorized', 401);
-    try { return await importBooks(c, SAMPLE_BOOKS); } catch (e) { return c.text(e.code === 'STALE' ? 'stale generation' : 'storage error', e.code === 'STALE' ? 409 : 500); }
+    const session = await sessionSnapshot(c);
+    if (!session.user) return c.text('unauthorized', 401);
+    return importBooks(c, SAMPLE_BOOKS, session);
   });
   app.get('/api/records', async c => await sessionUser(c) ? c.json(await store.listRecords()) : c.text('unauthorized', 401));
-  app.post('/api/records', async c => { if (!await sessionUser(c)) return c.text('unauthorized', 401); const gen = store.generation ?? 0; const b = await c.req.json().catch(() => null); if (!await sessionUser(c)) return c.text('unauthorized', 401); if (!b || typeof b.title !== 'string' || !b.title.trim() || typeof b.author !== 'string' || !b.author.trim()) return c.text('invalid', 400); try { return c.json(await store.addRecord({ title: b.title.trim(), author: b.author.trim(), kind: typeof b.kind === 'string' && b.kind.trim() ? b.kind : 'book' }, gen), 201); } catch (e) { return c.text(e.code === 'STALE' ? 'stale generation' : 'storage error', e.code === 'STALE' ? 409 : 500); } });
+  app.post('/api/records', async c => {
+    const { user, fence } = await sessionSnapshot(c);
+    if (!user) return c.text('unauthorized', 401);
+    const b = await c.req.json().catch(() => null);
+    if (!b || typeof b.title !== 'string' || !b.title.trim() || typeof b.author !== 'string' || !b.author.trim()) return c.text('invalid', 400);
+    try { return c.json(await store.addRecord({ title: b.title.trim(), author: b.author.trim(), kind: typeof b.kind === 'string' && b.kind.trim() ? b.kind : 'book' }, fence), 201); }
+    catch (e) { if (e.code === 'STALE') return c.text('stale generation', 409); throw e; }
+  });
   app.get('/api/backup', async c => {
     c.header('Cache-Control', 'no-store');
     const { config, gen } = await store.getConfigSnapshot();
@@ -247,11 +274,11 @@ export function createApp(store = makeStore(), env = process.env) {
     return c.json({ exportedAt: new Date().toISOString(), data });
   });
   app.post('/api/restore', async c => {
-    const { config, gen } = await store.getConfigSnapshot();
-    if (!userForConfig(c, config)) return c.text('unauthorized', 401);
+    const { user, fence } = await sessionSnapshot(c);
+    if (!user) return c.text('unauthorized', 401);
     const b = await c.req.json().catch(() => null); const data = b?.data || b;
     try { validateBackup(data); } catch { return c.text('backup tidak valid', 400); }
-    try { await store.importAll(data, gen); }
+    try { await store.importAll(data, fence); }
     catch (e) {
       if (e.code === 'PROFILE_LOCKED') return c.text('Jenis perpustakaan pada cadangan berbeda. Pemulihan hanya menerima cadangan dengan jenis yang sama.', 409);
       if (e.code === 'STALE') return c.text(STALE_CONFIG, 409);
