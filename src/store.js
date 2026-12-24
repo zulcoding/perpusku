@@ -209,7 +209,7 @@ async function migrateMariaDb(pool) {
   const conn = await pool.getConnection();
   try {
     const [[lock]] = await conn.query("SELECT GET_LOCK(CONCAT('perpusku_migrations:', DATABASE()), 10) AS got");
-    if (lock.got !== 1) throw new Error('schema migration lock unavailable; refusing to start');
+    if (Number(lock.got) !== 1) throw new Error('schema migration lock unavailable; refusing to start');
     try {
       await conn.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INT PRIMARY KEY, checksum CHAR(64) NOT NULL, applied_at CHAR(24) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
       const [applied] = await conn.query('SELECT version, checksum FROM schema_migrations WHERE version=1');

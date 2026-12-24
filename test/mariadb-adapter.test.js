@@ -178,7 +178,7 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${preCirculationName} 
   }
 }, 20000);
 
-const bigNumberName = 'MySqlStore MariaDB adapter: bigNumberStrings counts do not refuse migration';
+const bigNumberName = 'MySqlStore MariaDB adapter: bigNumberStrings lock/counts do not refuse migration';
 test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${bigNumberName} (TEST_MARIADB_URL not set)` : bigNumberName, async () => {
   if (!sqlUrl?.trim()) throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database');
   const mysql = (await import('mysql2/promise')).default;
@@ -188,8 +188,8 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${bigNumberName} (TEST
   const url = sqlUrl + (sqlUrl.includes('?') ? '&' : '?') + 'supportBigNumbers=true&bigNumberStrings=true';
   const store = new MySqlStore(url);
   try {
-    // COUNT(*) arrives as the string "0" under bigNumberStrings; migration
-    // must normalize before treating orphan counts as truthy.
+    // GET_LOCK and COUNT(*) can arrive as strings ("1"/"0") under
+    // bigNumberStrings; migration must normalize both before comparing.
     await store.ready();
     const [migrations] = await conn.query('SELECT version FROM schema_migrations');
     expect(migrations).toEqual([{ version: 1 }]);
