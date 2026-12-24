@@ -128,9 +128,17 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
                 // barcodes that happen to be in frame at the same time.
                 const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
                   : code.format === 'ean_13' && /^97[89]/.test(code.rawValue.trim()) ? 1 : 2;
-                const hit = found
+                const candidates = found
                   .filter(code => { const v = code.rawValue?.trim(); return v && scanValueOk(v, limit) && scanShapeOk(v, scan.name) && checksumOk(code.format, v); })
-                  .sort((a, b) => rank(a) - rank(b))[0];
+                  .sort((a, b) => rank(a) - rank(b));
+                // Retail barcodes never compete with a library code/ISBN.
+                const usable = candidates.some(code => rank(code) < 2) ? candidates.filter(code => rank(code) < 2) : candidates;
+                const distinct = [...new Set(usable.map(code => code.rawValue.trim()))];
+                if (distinct.length > 1) {
+                  status.textContent = 'Beberapa kode terdeteksi sekaligus. Arahkan kamera ke satu kode saja.';
+                  return;
+                }
+                const hit = usable[0];
                 if (!hit) {
                   if (found.some(code => { const v = code.rawValue?.trim(); return v && !scanValueOk(v, limit); })) status.textContent = 'Kode terdeteksi tidak valid atau terlalu panjang, tidak dipakai. Pakai pemindai USB atau ketik kode.';
                   return;

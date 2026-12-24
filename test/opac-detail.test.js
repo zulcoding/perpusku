@@ -137,6 +137,8 @@ test('circulation scan box offers camera scan with honest fallbacks and no auto-
   expect(html).toContain('camBtn.disabled = true');
   expect(html).toContain('pending.getTracks()');
   expect(html).toContain('rank(a) - rank(b)');
+  expect(html).toContain('Beberapa kode terdeteksi sekaligus');
+  expect(html).toContain('scanShapeOk');
   expect(html).not.toContain('Konfirmasi Pengembalian</button> <a');
   // Overlength QR must be rejected, never truncated into another code.
   expect(html).not.toContain('.slice(0, scan.maxLength');
