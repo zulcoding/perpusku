@@ -12,6 +12,7 @@ import { landingPage } from './landing-ui.js';
 import { loginError, loginPage } from './login-ui.js';
 import { DEFAULT_THEME, resolveTheme, THEMES } from './themes/index.js';
 import { dashboardView, reportsView } from './staff-ui.js';
+import { copyLabelsView, memberCardsView } from './print-ui.js';
 import { esc, icon, initials, shell, staffLayout, themeButton } from './ui.js';
 
 const PROFILE_LOCKED = 'Jenis perpustakaan terkunci. Gunakan Reset Jenis Perpustakaan di Pengaturan untuk mengubahnya.';
@@ -164,7 +165,7 @@ export function createApp(store = makeStore(), env = process.env) {
     const importedParam = c.req.query('imported'); const imported = Number(importedParam); const skipped = Number(c.req.query('skipped')); const errors = Number(c.req.query('errors'));
     const notice = importedParam !== undefined && Number.isFinite(imported) ? `<div class="notice"><strong>Impor selesai.</strong><div class="report-grid"><div class="report-num"><strong>${imported}</strong><small>Disisipkan</small></div><div class="report-num"><strong>${skipped || 0}</strong><small>Dilewati</small></div><div class="report-num"><strong>${errors || 0}</strong><small>Error validasi</small></div></div>${errors || skipped ? '<span>Baris duplikat atau tidak valid tidak disimpan.</span>' : '<span>Semua baris berhasil disimpan.</span>'}</div>` : '';
     const importPanel = `<details class="card" style="margin-bottom:18px"${c.req.query('import') === '1' ? ' open' : ''}><summary style="cursor:pointer;font-weight:800">Impor Buku CSV / JSON</summary><div class="grid2" style="margin-top:18px"><form class="upload-zone" method="post" action="/api/books/import?redirect=1" enctype="multipart/form-data"><h3>Unggah berkas</h3><p class="text2" style="font-size:12px;line-height:1.6">CSV: <span class="mono">judul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar</span>. JSON dapat berupa array atau objek <span class="mono">books</span>. Maks. 2 MB / 5.000 baris.</p><div class="field"><input type="file" name="file" accept=".csv,.json,text/csv,application/json" required></div><button class="primary">${icon('download')} Unggah &amp; Impor</button></form><form class="upload-zone" method="post" action="/api/books/seed?redirect=1"><h3>Data contoh Indonesia</h3><p class="text2" style="font-size:12px;line-height:1.6">Tambahkan 20 judul realistis Indonesia untuk mencoba katalog. Duplikat ISBN atau judul/pengarang otomatis dilewati.</p><button class="ghost">+ Tambahkan 20 Buku Contoh</button></form></div></details>`;
-    return c.html(layout(cfg, user, '/katalog', 'Koleksi', 'Kelola katalog dan lihat kode eksemplar untuk sirkulasi.', `${notice}${addBookPanel}${importPanel}${catalog}`));
+    return c.html(layout(cfg, user, '/katalog', 'Koleksi', 'Kelola katalog dan lihat kode eksemplar untuk sirkulasi.', `${notice}<div class="action-row" style="margin-bottom:14px"><a class="btn ghost" href="/cetak/label">Cetak Label Eksemplar</a></div>${addBookPanel}${importPanel}${catalog}`));
   });
   app.get('/katalog/:id', async c => {
     c.header('Cache-Control', 'no-store');
@@ -187,6 +188,20 @@ export function createApp(store = makeStore(), env = process.env) {
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect('/laporan');
     return c.html(layout(g.cfg, g.user, '/laporan', 'Laporan', 'Ringkasan dan cadangan data perpustakaan', reportsView(snapshot, g.cfg.libraryName)));
+  });
+  app.get('/cetak/label', async c => {
+    c.header('Cache-Control', 'no-store');
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const snapshot = await store.circulationSnapshot();
+    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect('/cetak/label');
+    return c.html(layout(g.cfg, g.user, '/katalog', 'Cetak Label Eksemplar', 'Tempel label barcode pada tiap eksemplar; pindai saat sirkulasi.', copyLabelsView(g.cfg, snapshot.records)));
+  });
+  app.get('/cetak/kartu-anggota', async c => {
+    c.header('Cache-Control', 'no-store');
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const snapshot = await store.circulationSnapshot();
+    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect('/cetak/kartu-anggota');
+    return c.html(layout(g.cfg, g.user, '/anggota', 'Cetak Kartu Anggota', 'Kartu barcode anggota untuk dipindai di meja sirkulasi.', memberCardsView(g.cfg, snapshot.members)));
   });
   app.get('/pengaturan', async c => {
     c.header('Cache-Control', 'no-store');

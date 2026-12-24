@@ -167,7 +167,7 @@ export function membersView({ snapshot, q, csrf, error, added, input }) {
   const activeCounts = new Map();
   for (const loan of loans) if (isActive(loan)) activeCounts.set(loan.memberId, (activeCounts.get(loan.memberId) || 0) + 1);
   const matches = members.filter(m => !needle || m.name.toLowerCase().includes(needle) || m.code.toLowerCase().includes(needle)).sort((a, b) => a.name.localeCompare(b.name, 'id'));
-  return `<div class="page-intro"><div><h2>Anggota Perpustakaan</h2><p>Daftarkan nama dan kode kartu agar anggota dapat meminjam buku.</p></div></div>
+  return `<div class="page-intro"><div><h2>Anggota Perpustakaan</h2><p>Daftarkan nama dan kode kartu agar anggota dapat meminjam buku.</p></div><div class="action-row"><a class="btn ghost" href="/cetak/kartu-anggota">Cetak Kartu Anggota</a></div></div>
     ${error ? `<div class="notice danger" role="alert">${esc(error)}</div>` : ''}
     ${added ? `<div class="notice" role="status">Anggota <strong>${esc(added.name)}</strong> berhasil ditambahkan.</div>` : ''}
     <details class="card member-add"${!members.length || error ? ' open' : ''}><summary>+ Tambah Anggota</summary>
