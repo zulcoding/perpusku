@@ -46,7 +46,7 @@ const STAFF_NAV = [
 const navLink = ([href, label, symbol], active) => `<a href="${href}"${active === href ? ' aria-current="page"' : ''}>${symbol ? icon(symbol) : ''}${label}</a>`;
 const menuToggle = `<button type="button" class="ghost menu-toggle" aria-expanded="false" aria-controls="site-nav" hidden>${icon('menu')} Menu</button>`;
 // The navigation remains visible if JavaScript is disabled.
-const MENU_JS = `<script>{const button=document.querySelector('.menu-toggle');button.hidden=false;button.addEventListener('click',()=>button.setAttribute('aria-expanded',String(button.getAttribute('aria-expanded')!=='true')));}</script>`;
+const MENU_JS = `<script>{const button=document.querySelector('.menu-toggle');if(button){button.hidden=false;button.addEventListener('click',()=>button.setAttribute('aria-expanded',String(button.getAttribute('aria-expanded')!=='true')));}}</script>`;
 const brand = name => `<a class="logo" href="/"><span class="logo-mark">${icon('library')}</span><span class="brand">${esc(name)}<small>PustakaKu</small></span></a>`;
 const skipLink = '<a class="skip-link" href="#content">Lewati ke konten</a>';
 const logoutLabel = 'Keluar dari semua perangkat';
@@ -54,6 +54,9 @@ const logoutForm = `<form class="staff-logout" method="post" action="/logout"><b
 export const siteFrame = (header, content) => `${skipLink}<div class="site-frame">${header}<div class="site-body">${content}</div></div>${MENU_JS}`;
 
 export function publicHeader(cfg, active) {
+  if (resolveTheme(cfg.theme).id === 'editorial') {
+    return `<header class="site-header editorial-header"><div class="wrap header-row"><a class="logo editorial-wordmark" href="/">Pustaka<span>Ku</span></a><nav id="site-nav" class="site-nav" aria-label="Navigasi publik">${navLink(['/', 'Beranda'], active)}${navLink(['/katalog', 'Katalog'], active)}<a class="btn primary" href="/login"${active === '/login' ? ' aria-current="page"' : ''}>Masuk Petugas</a></nav>${themeButton}</div></header>`;
+  }
   return `<header class="site-header"><div class="wrap header-row">${brand(cfg.libraryName)}${menuToggle}<nav id="site-nav" class="site-nav" aria-label="Navigasi publik">${navLink(['/', 'Beranda'], active)}${navLink(['/katalog', 'Katalog'], active)}<a class="btn primary" href="/login"${active === '/login' ? ' aria-current="page"' : ''}>Masuk Petugas</a>${themeButton}</nav></div></header>`;
 }
 
@@ -63,5 +66,5 @@ export function staffLayout(cfg, user, active, title, subtitle, content, profile
   return shell(title, siteFrame(header, `<main class="wrap content" id="content"><div class="topbar"><div><p class="eyebrow">Ruang Petugas</p><h1>${esc(title)}</h1><p class="page-subtitle">${esc(subtitle)}</p></div><span class="badge" title="${esc(profileLocked)}">${esc(profileLabel)} · terkunci</span></div>${content}</main>`), cfg.theme);
 }
 
-export const publicFooter = cfg => `<footer class="wrap public-footer"><strong>${esc(cfg.libraryName)}</strong><span>Didukung oleh PustakaKu · Sistem informasi perpustakaan</span></footer>`;
+export const publicFooter = (cfg, profileLabel) => `<footer class="wrap public-footer"><strong>${esc(cfg.libraryName)}</strong>${profileLabel ? `<span>Perpustakaan · ${esc(profileLabel)}</span>` : ''}<span>Didukung oleh PustakaKu · Sistem informasi perpustakaan</span></footer>`;
 export const statCards = stats => `<div class="cards">${stats.map(([symbol, n, label]) => `<div class="card stat"><span class="stat-icon${symbol === 'alert' ? ' stat-warn' : ''}">${icon(symbol)}</span><div><div class="num">${numberLabel(n)}</div><div class="lbl">${label}</div></div></div>`).join('')}</div>`;

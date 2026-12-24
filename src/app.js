@@ -8,9 +8,10 @@ import { INSTALL_DEMO } from './demo-record.js';
 import { registerCirculationRoutes } from './circulation-routes.js';
 import { addBookPanel, catalogSnapshot, catalogView, publicCatalog } from './catalog-ui.js';
 import { landingPage } from './landing-ui.js';
+import { loginError, loginPage } from './login-ui.js';
 import { DEFAULT_THEME, resolveTheme, THEMES } from './themes/index.js';
 import { dashboardView, reportsView } from './staff-ui.js';
-import { esc, icon, initials, publicHeader, shell, siteFrame, staffLayout, themeButton } from './ui.js';
+import { esc, icon, initials, shell, staffLayout, themeButton } from './ui.js';
 
 const PROFILE_LOCKED = 'Jenis perpustakaan terkunci. Gunakan Reset Jenis Perpustakaan di Pengaturan untuk mengubahnya.';
 const STALE_CONFIG = 'Sesi atau pengaturan telah berubah. Muat ulang halaman dan coba lagi.';
@@ -111,13 +112,13 @@ export function createApp(store = makeStore(), env = process.env) {
     c.header('Cache-Control', 'no-store');
     const cfg = await store.getConfig(); if (!cfg.installed) return c.redirect('/install');
     const signedOut = c.req.query('keluar') === '1' && !userForConfig(c, cfg);
-    return c.html(shell('Masuk Petugas', siteFrame(publicHeader(cfg, '/login'), `<main class="wrap login-wrap" id="content"><section class="login-art"><span class="logo-mark">${icon('library')}</span><h1>Ruang Petugas</h1><p>Kelola koleksi, anggota, dan peminjaman ${esc(cfg.libraryName)}.</p></section><section class="login-form"><form method="post" action="/login"><h2>Masuk Petugas</h2>${signedOut ? '<p class="notice" role="status">Anda sudah keluar.</p>' : ''}<p class="text2">Gunakan akun perpustakaan yang sudah terdaftar.</p><div class="field"><label for="login-username">Nama Pengguna</label><input id="login-username" name="username" required autocomplete="username"></div><div class="field"><label for="login-password">Kata Sandi</label><input id="login-password" name="password" type="password" required autocomplete="current-password"></div><button class="primary" style="width:100%">Masuk ${icon('arrow')}</button></form></section></main>`), cfg.theme));
+    return c.html(loginPage(cfg, { signedOut }));
   });
   app.post('/login', async c => {
     const f = await c.req.parseBody();
     const { config, gen } = await store.getConfigSnapshot();
     const admin = await store.findAdmin(String(f.username || ''));
-    if (!config.installed || !admin || !verifyPw(String(f.password || ''), admin.passwordHash)) return c.text('login gagal', 401);
+    if (!config.installed || !admin || !verifyPw(String(f.password || ''), admin.passwordHash)) return loginError(c, config);
     if ((await store.getConfigSnapshot()).gen !== gen) return c.text('Pengaturan sesi berubah. Coba masuk lagi.', 409);
     setCookie(c, 'session', `${Buffer.from(admin.username).toString('base64url')}.${signSession(config, admin.username)}`, sessionCookie(c));
     return c.redirect('/');

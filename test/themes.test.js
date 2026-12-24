@@ -28,8 +28,9 @@ const htmlHasTheme = (html, theme) => {
 };
 
 test('static theme registry has unique IDs, valid metadata and safe, bounded light/dark CSS', () => {
-  expect(DEFAULT_THEME.id).toBe('lontar');
-  expect(THEMES.map(({ id, layout }) => [id, layout])).toEqual([['lontar', 'sidebar'], ['arunika', 'topbar']]);
+  expect(DEFAULT_THEME.id).toBe('editorial');
+  expect(DEFAULT_THEME.name).toBe('Editorial Klasik');
+  expect(THEMES.map(({ id, layout }) => [id, layout])).toEqual([['editorial', 'topbar'], ['lontar', 'sidebar'], ['arunika', 'topbar']]);
   expect(new Set(THEMES.map(theme => theme.id)).size).toBe(THEMES.length);
   for (const theme of THEMES) {
     expect(theme.id).toMatch(/^[a-z][a-z0-9-]*$/);
@@ -121,7 +122,7 @@ for (const [label, themeId] of [...THEMES.map(theme => [theme.id, theme.id]), ['
       expect(login.status).toBe(302);
       const auth = withCookie(cookieFrom(login));
       const data = await store.exportAll();
-      expect(data.config.theme).toBe('lontar');
+      expect(data.config.theme).toBe('editorial');
       if (themeId === undefined) delete data.config.theme;
       else data.config.theme = themeId;
       data.records.push({ id: bookId, title: 'Buku <img onerror=alert(7)>', author: 'A & B', kind: 'book', copies: 3 });
@@ -155,11 +156,11 @@ for (const [label, themeId] of [...THEMES.map(theme => [theme.id, theme.id]), ['
         expect(html).toContain('Buku &lt;img onerror=alert(7)&gt;');
         expect(html).not.toContain('<img onerror=');
       }
-      expect(loginPage).toContain('<h2>Masuk Petugas</h2>');
+      expect(loginPage).toContain(theme.id === 'editorial' ? '<h1>Masuk Petugas</h1>' : '<h2>Masuk Petugas</h2>');
       expect(landing).toContain(`data-landing="${theme.id}"`);
       const statsAfterFeatured = landing.indexOf('id="featured-title"') < landing.indexOf('aria-label="Statistik perpustakaan"');
       expect(statsAfterFeatured).toBe(theme.id === 'lontar');
-      expect(landing).toContain(theme.id === 'lontar' ? 'class="shelf-art"' : 'class="floating-books"');
+      expect(landing).toContain(`class="${{ editorial: 'editorial-shelf', lontar: 'shelf-art', arunika: 'floating-books' }[theme.id]}"`);
       expect(landing).toContain('<div class="num">3</div><div class="lbl">Total Eksemplar</div>');
       expect(landing).toContain('<div class="num">1</div><div class="lbl">Eksemplar Tersedia</div>');
       expect(catalog).toContain('1 dari 1 judul');

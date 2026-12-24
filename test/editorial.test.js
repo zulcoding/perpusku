@@ -1,0 +1,89 @@
+import { expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../src/app.js';
+import { FileStore } from '../src/store.js';
+
+const credentials = { username: 'petugas', password: 'test-password' };
+const form = fields => ({ method: 'POST', headers: { 'x-pustakaku-client': '1' }, body: new URLSearchParams(fields) });
+
+async function fixture(run) {
+  const dir = await mkdtemp(join(tmpdir(), 'pk-editorial-'));
+  const store = new FileStore(dir);
+  const app = createApp(store, {});
+  try {
+    const install = await app.request('/install', form({ ...credentials, password2: credentials.password, profile: 'small', libraryName: 'Perpustakaan <Klasik>' }));
+    expect(install.status).toBe(302);
+    await run(app, store);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function htmlAt(app, path, options) {
+  const response = await app.request(path, options);
+  expect(response.status).toBe(200);
+  return response.text();
+}
+
+test('editorial empty landing keeps search, a blank shelf and honest counts', () => fixture(async app => {
+  const landing = await htmlAt(app, '/');
+  expect(landing).toContain('data-landing="editorial"');
+  expect(landing).toContain('<p class="eyebrow">Perpustakaan &lt;Klasik&gt;</p>');
+  expect(landing).toContain('<strong>0 judul</strong>');
+  expect(landing).toContain('<b>0</b><span>eksemplar tersedia</span>');
+  expect(landing.match(/class="spine blank"/g)).toHaveLength(6);
+  expect(landing).not.toContain('class="spine"');
+  expect(landing).not.toContain('class="shelf-note shelf-hours"');
+  expect(landing).not.toContain('class="chips editorial-chips"');
+  expect(landing).toContain('Belum ada koleksi untuk ditampilkan.');
+  expect(landing).toContain('<form class="hero-search" method="get" action="/katalog">');
+  expect(landing).toContain('type="search" name="q"');
+  expect(await htmlAt(app, '/katalog?q=Bahasa')).toContain('0 dari 0 judul');
+}));
+
+test('editorial shelf escapes and shortens featured titles and chips use real catalog filters', () => fixture(async (app, store) => {
+  const classification = '398.2 / Cerita & <Daerah>';
+  const title = `A<img onerror=x> ${'📖'.repeat(20)} akhir`;
+  await store.addRecord({ title, author: 'A & B', classification, copies: 3, kind: 'book' });
+  await store.addRecord({ title: 'Cerita Rakyat', author: 'Penulis', kind: 'book' });
+  const noHours = await htmlAt(app, '/');
+  expect(noHours).not.toContain('class="shelf-note shelf-hours"');
+  await store.updateConfigFields({ hours: '08.00–16.00 & <libur>' });
+  const landing = await htmlAt(app, '/');
+  expect(landing).toContain('<b>08.00–16.00 &amp; &lt;libur&gt;</b><span>Jam layanan</span>');
+  expect(landing).toContain(`<div class="spine"><span>A&lt;img onerror=x&gt; ${'📖'.repeat(7)}…</span></div>`);
+  expect(landing).not.toContain('<img onerror=');
+  expect(landing).toContain(`<h3>A&lt;img onerror=x&gt; ${'📖'.repeat(20)} akhir</h3>`);
+  expect(landing).toContain('<b>4</b><span>eksemplar tersedia</span>');
+  expect(landing).toContain('<strong>2 judul</strong>');
+  expect(landing).toContain('>Tersedia</span>');
+  const chip = `/katalog?${new URLSearchParams({ kategori: classification })}`;
+  expect(landing).toContain(`<a href="${chip}">398.2 / Cerita &amp; &lt;Daerah&gt;</a>`);
+  const filtered = await htmlAt(app, chip);
+  expect(filtered).toContain('1 dari 2 judul');
+  expect(filtered).toContain('value="398.2 / Cerita &amp; &lt;Daerah&gt;" selected');
+  expect(await htmlAt(app, '/katalog?q=TidakAda')).toContain('Tidak ada buku yang cocok.');
+}));
+
+test('editorial login renders an accessible 401 without echoing credentials, then successful login still opens staff', () => fixture(async app => {
+  const failed = await app.request('/login', form({ username: '<wrong>', password: '<also-wrong>' }));
+  expect(failed.status).toBe(401);
+  expect(failed.headers.get('set-cookie')).toBeNull();
+  expect(failed.headers.get('cache-control')).toBe('no-store');
+  const error = await failed.text();
+  expect(error).toContain('class="card editorial-login"');
+  expect(error).toContain('<h1>Masuk Petugas</h1>');
+  expect(error).toContain('role="alert">Nama pengguna atau kata sandi salah.');
+  expect(error).toContain('<label for="login-password">Kata Sandi</label>');
+  expect(error).not.toMatch(/(?:also-wrong|&lt;wrong&gt;|<wrong>)/);
+  const success = await app.request('/login', form(credentials));
+  expect(success.status).toBe(302);
+  expect(success.headers.get('location')).toBe('/');
+  const cookie = success.headers.get('set-cookie').split(';')[0];
+  const staff = await htmlAt(app, '/', { headers: { cookie } });
+  expect(staff).toContain('<h1>Ringkasan</h1>');
+  expect(staff).toContain('aria-label="Navigasi petugas"');
+  expect(staff).toContain('method="post" action="/logout"');
+}));

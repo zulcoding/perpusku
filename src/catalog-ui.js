@@ -1,6 +1,7 @@
 import { copiesOf, isActive, isbnCode } from './circulation.js';
 import { copiesView } from './circulation-ui.js';
 import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
+import { resolveTheme } from './themes/index.js';
 import { esc, icon, initials, numberLabel, publicFooter, publicHeader, shell, siteFrame } from './ui.js';
 
 const titleOrder = (a, b) => a.title.localeCompare(b.title, 'id') || a.author.localeCompare(b.author, 'id') || a.id.localeCompare(b.id);
@@ -61,7 +62,9 @@ export function catalogView(items, query, staff) {
 }
 
 export function publicCatalog(cfg, content) {
-  return shell('Katalog', siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content" id="content"><p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>${content}</main>${publicFooter(cfg)}`), cfg.theme);
+  const intro = '<p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>';
+  const editorial = resolveTheme(cfg.theme).id === 'editorial';
+  return shell('Katalog', siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content${editorial ? ' editorial-catalog' : ''}" id="content">${editorial ? `<div class="editorial-catalog-intro">${intro}</div>` : intro}${content}</main>${publicFooter(cfg)}`), cfg.theme);
 }
 
 export const addBookPanel = `<details class="card member-add"><summary>+ Tambah Koleksi</summary><form method="post" action="/api/records" id="add-record" hidden>

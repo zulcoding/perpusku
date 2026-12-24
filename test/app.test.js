@@ -128,8 +128,9 @@ test('home is an escaped public landing with catalog previews until real login o
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     const html = await response.text();
-    expect(html).toContain('<h1>Perpus &lt;Utama&gt; &amp; &quot;Kota&quot;</h1>');
-    expect(html).toContain('<p class="eyebrow">Perpustakaan · Sekolah</p>');
+    expect(html).toContain('<p class="eyebrow">Perpus &lt;Utama&gt; &amp; &quot;Kota&quot;</p>');
+    expect(html).toContain('<h1>Buku yang kamu cari, <em>ada di rak kami.</em></h1>');
+    expect(html).toContain('<span>Perpustakaan · Sekolah</span>');
     expect(html).toMatch(/<h3>[^]*?Alamat<\/h3><p>Jl\. &lt;Alamat&gt; &amp; &#39;Nomor&#39;<\/p>/);
     expect(html).toContain('href="/login">Masuk Petugas');
     expect(html).toContain('<form class="hero-search" method="get" action="/katalog">');
@@ -360,7 +361,7 @@ test('PustakaKu pages render after login and settings remain protected', async (
       expect(html).not.toContain('name="profile"');
       const picker = html.match(/<form [^>]*action="\/pengaturan\/tema">.*?<\/form>/s)?.[0];
       expect(picker).toContain('Simpan Tema');
-      expect(picker).toContain('type="radio" name="theme" value="lontar" checked');
+      expect(picker).toContain('type="radio" name="theme" value="editorial" checked');
       expect(html).toContain('Jenis perpustakaan terkunci');
       const resetForm = html.match(/<form [^>]*action="\/pengaturan\/reset-jenis">.*?<\/form>/s)?.[0];
       expect(resetForm).toContain('name="newProfile" required');
