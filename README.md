@@ -2,7 +2,7 @@
 Local prototype only; real-host proof pending Rizky Hostinger Free account.
 Primary lane per Rizky 2026-12-23 00:01 WIB; Laravel lane is fallback reference.
 Run: `bun install && bun src/server.js` or Node exit `node src/server.js`.
-Env: `PORT`, optional `HOST` bind address, `DATABASE_URL` (MySQL; absent = file-store simulation in `DATA_DIR`), `BOOTSTRAP_SECRET` (one-time installer code).
+Env: `PORT`, optional `HOST` bind address, `DATABASE_URL` (MySQL; absent = file-store simulation in `DATA_DIR`), `BOOTSTRAP_SECRET` (one-time installer code), `PUBLIC_ORIGIN` (exact public origin for POST validation when it differs from the app's request URL).
 Features: 3-step installer wizard (library name, address, opening hours, phone, email,
 profile pemda/school/small, and admin), install lock, login, demo record, JSON backup/restore.
 “Isi data contoh” only prefills the form; it never bypasses account validation, bootstrap secret,
@@ -28,6 +28,20 @@ No Bun-only APIs in core.
 Test: `bun test`. Distribution: `scripts/make-dist.sh` (source+lockfile zip for hPanel; deps installed by host build).
 Architecture decisions are documented in [`docs/adr/`](docs/adr/). Every PR that makes or changes an architecture decision must add or update the relevant ADR in the same PR; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 UI: [Arena Option B](docs/adr/0008-arena-b-ui.md) — cream/deep-green, server-rendered, and no external assets. The landing shows real collection totals and visiting information. Guests can search `/katalog` by keyword, kind, category (classification), and availability, and sort by title or publication year. Copy codes, member identities, circulation, catalog editing, reports, and settings require staff login. Reports summarize recorded circulation; no fines are tracked.
+
+## POST requests from browsers and API clients
+
+All POSTs, including login and installation, are checked before the route runs. If `Sec-Fetch-Site`
+is present it must be `same-origin`; if `Origin` is present it must exactly match the app's origin
+(scheme, host and port). Sibling subdomains are not trusted. A proxy that changes the request scheme
+or host must set `PUBLIC_ORIGIN` to the browser-facing origin, e.g. `https://library.example.org`
+(no path or trailing slash), and pass `Origin` and `Sec-Fetch-Site` through unchanged.
+
+With neither browser header, a POST must explicitly send `X-Pustakaku-Client: 1`
+(e.g. `curl -H 'X-Pustakaku-Client: 1'`). A session cookie alone is not enough. This header is not a
+credential and never overrides a conflicting browser header; existing session, bootstrap, password,
+and circulation-token checks still apply where required. Do not enable credentialed cross-origin
+CORS for this header. See [ADR-0010](docs/adr/0010-post-csrf-guard.md).
 
 ## Try circulation
 

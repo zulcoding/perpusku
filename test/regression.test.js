@@ -19,7 +19,7 @@ afterEach(async () => {
 
 const form = values => ({
   method: 'POST',
-  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  headers: { origin: 'http://localhost', 'content-type': 'application/x-www-form-urlencoded' },
   body: new URLSearchParams(values)
 });
 const sparseInstall = (overrides = {}) => ({
@@ -43,7 +43,7 @@ const authenticatedApp = async (overrides = {}) => {
 };
 const authenticatedJson = (cookie, body) => ({
   method: 'POST',
-  headers: { cookie, 'content-type': 'application/json' },
+  headers: { origin: 'http://localhost', cookie, 'content-type': 'application/json' },
   body: JSON.stringify(body)
 });
 // These focused tests preserve fixes for bugs that have previously regressed.
