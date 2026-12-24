@@ -22,7 +22,7 @@ export function validDocumentUrl(value) {
   if (!raw || raw.length > 2048) return '';
   try {
     const url = new URL(raw);
-    if (url.protocol !== 'https:' || !url.hostname.includes('.') || url.username || url.password) return '';
+    if (url.protocol !== 'https:' || !url.hostname.includes('.') || url.username || url.password || url.href.length > 2048) return '';
     return url.href;
   } catch { return ''; }
 }

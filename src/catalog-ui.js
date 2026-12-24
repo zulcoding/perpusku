@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { copiesOf, isActive, isbnCode } from './circulation.js';
 import { copiesView } from './circulation-ui.js';
 import { ddcClassLabel, ddcClassOf, isDdcClass } from './ddc-ui.js';
@@ -27,17 +28,21 @@ export function catalogSnapshot({ records, loans }) {
   });
 }
 
-function bookCard({ record: b, active, copies, available }, staff, classificationLabel) {
+// Public detail identifier: keyed hash of the record id, so the staff-only
+// copy code (<recordId>:<n>) cannot be derived from a public URL.
+export const publicIdFor = (secret, id) => createHash('sha256').update(`${secret}:${id}`).digest('base64url').slice(0, 22);
+
+function bookCard({ record: b, active, copies, available }, staff, classificationLabel, secret) {
   const tone = (b.title.codePointAt(0) || 0) % 4;
-  const detailHref = `/katalog/${encodeURIComponent(b.id)}`;
+  const detailHref = `/katalog/${publicIdFor(secret, b.id)}`;
   return `<article class="card book-card"><div class="book-top"><a class="cover tone-${tone}" href="${detailHref}" aria-label="Detail ${esc(b.title)}">${esc(initials(b.title))}</a><div class="book-title"><h3><a class="book-link" href="${detailHref}">${esc(b.title)}</a></h3><p>${esc(b.author)}</p></div></div>
     <div class="book-meta"><span class="badge">${esc(b.kind !== demoKind && b.classification ? classificationLabel(b.classification) : kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
     ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
-export const bookGrid = (items, { staff = false, classificationLabel = value => value } = {}) => `<div class="bookgrid">${items.map(item => bookCard(item, staff, classificationLabel)).join('')}</div>`;
+export const bookGrid = (items, { staff = false, classificationLabel = value => value, secret = '' } = {}) => `<div class="bookgrid">${items.map(item => bookCard(item, staff, classificationLabel, secret)).join('')}</div>`;
 export const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
 
-export function catalogView(items, query, staff) {
+export function catalogView(items, query, staff, secret = '') {
   if (!staff) items = publicItems(items);
   const q = (query.q || '').slice(0, 255);
   const needle = q.trim().toLocaleLowerCase('id');
@@ -72,7 +77,7 @@ export function catalogView(items, query, staff) {
     <div><label for="catalog-sort">Urutkan</label><select id="catalog-sort" name="sort"><option value="judul">Judul (A–Z)</option><option value="terbaru"${newest ? ' selected' : ''}>Terbaru (tahun terbit)</option></select></div>
     <label class="stock-toggle"><input name="tersedia" type="checkbox" value="1"${inStock ? ' checked' : ''}> Hanya tersedia</label><div class="action-row filter-actions">${classFilter}<button class="primary">Terapkan</button>${q || kind || category || ddcClass || newest || inStock ? '<a class="btn ghost" href="/katalog">Atur ulang</a>' : ''}</div></form>
     <p class="results-count">${numberLabel(matches.length)} dari ${numberLabel(items.length)} judul</p>
-    ${matches.length ? bookGrid(matches, { staff }) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
+    ${matches.length ? bookGrid(matches, { staff, secret }) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
 }
 
 export function publicCatalog(cfg, content) {
@@ -113,7 +118,7 @@ export function bookDetail(cfg, item, related = []) {
   <dl style="display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.6rem 1.5rem;margin:1rem 0">${rows.map(([k, v]) => `<div><dt style="color:var(--muted);font-size:.8rem">${esc(k)}</dt><dd style="margin:0;font-weight:600">${esc(v)}</dd></div>`).join('')}</dl>
   <section><h2>Sitasi</h2><textarea readonly rows="3" style="width:100%;padding:.7rem" aria-label="Sitasi siap salin">${esc(citationFor(b))}</textarea></section>
   </div></article>
-  ${related.length ? `<section style="margin-top:1.5rem"><h2>Koleksi Terkait</h2>${bookGrid(related)}</section>` : ''}`;
+  ${related.length ? `<section style="margin-top:1.5rem"><h2>Koleksi Terkait</h2>${bookGrid(related, { secret: cfg.appSecret })}</section>` : ''}`;
   const editorial = resolveTheme(cfg.theme).id === 'editorial';
   return shell(b.title, siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content${editorial ? ' editorial-catalog' : ''}" id="content">${content}</main>${publicFooter(cfg)}`), cfg.theme);
 }

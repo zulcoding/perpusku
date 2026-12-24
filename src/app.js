@@ -6,7 +6,7 @@ import { parseImport, normalizeBook, SAMPLE_BOOKS, IMPORT_LIMIT_BYTES, IMPORT_CH
 import { LOAN_DAYS } from './circulation.js';
 import { INSTALL_DEMO } from './demo-record.js';
 import { registerCirculationRoutes } from './circulation-routes.js';
-import { addBookPanel, bookDetail, catalogSnapshot, catalogView, publicCatalog, publicItems } from './catalog-ui.js';
+import { addBookPanel, bookDetail, catalogSnapshot, catalogView, publicCatalog, publicIdFor, publicItems } from './catalog-ui.js';
 import { ddcClassOf } from './ddc-ui.js';
 import { landingPage } from './landing-ui.js';
 import { loginError, loginPage } from './login-ui.js';
@@ -159,7 +159,7 @@ export function createApp(store = makeStore(), env = process.env) {
     const user = userForConfig(c, cfg);
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect(`/katalog${new URL(c.req.url).search}`);
-    const catalog = catalogView(catalogSnapshot(snapshot), c.req.query(), !!user);
+    const catalog = catalogView(catalogSnapshot(snapshot), c.req.query(), !!user, cfg.appSecret);
     if (!user) return c.html(publicCatalog(cfg, catalog));
     const importedParam = c.req.query('imported'); const imported = Number(importedParam); const skipped = Number(c.req.query('skipped')); const errors = Number(c.req.query('errors'));
     const notice = importedParam !== undefined && Number.isFinite(imported) ? `<div class="notice"><strong>Impor selesai.</strong><div class="report-grid"><div class="report-num"><strong>${imported}</strong><small>Disisipkan</small></div><div class="report-num"><strong>${skipped || 0}</strong><small>Dilewati</small></div><div class="report-num"><strong>${errors || 0}</strong><small>Error validasi</small></div></div>${errors || skipped ? '<span>Baris duplikat atau tidak valid tidak disimpan.</span>' : '<span>Semua baris berhasil disimpan.</span>'}</div>` : '';
@@ -174,7 +174,7 @@ export function createApp(store = makeStore(), env = process.env) {
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect(`/katalog/${encodeURIComponent(c.req.param('id'))}`);
     const items = catalogSnapshot(snapshot);
-    const item = items.find(({ record }) => record.id === c.req.param('id'));
+    const item = items.find(({ record }) => publicIdFor(cfg.appSecret, record.id) === c.req.param('id'));
     // Demo records are never public; staff may open them for checking.
     if (!item || (!user && item.record.kind === INSTALL_DEMO.kind)) return c.html(shell('Tidak ditemukan', `<main class="wrap content" id="content"><div class="card"><h1>Koleksi tidak ditemukan</h1><p class="text2">Judul ini tidak ada di katalog publik.</p><a class="btn primary" href="/katalog">Kembali ke Katalog</a></div></main>`, cfg.theme), 404);
     const cls = ddcClassOf(item.record.classification || '');
@@ -293,6 +293,11 @@ export function createApp(store = makeStore(), env = process.env) {
     const normalized = normalizeBook(b, 1);
     if (normalized.error) return c.text(normalized.error.reason, 400);
     const { _row, ...record } = normalized.record;
+    // Preserve caller kind (Majalah, Referensi, ...); demo kind is reserved.
+    if (b.kind !== undefined) {
+      if (typeof b.kind !== 'string' || !b.kind.trim() || b.kind.trim() === INSTALL_DEMO.kind) return c.text('jenis koleksi tidak valid', 400);
+      record.kind = b.kind.trim().slice(0, 64);
+    }
     try { return c.json(await store.addRecord(record, fence), 201); }
     catch (e) { if (e.code === 'STALE') return c.text('stale generation', 409); throw e; }
   });

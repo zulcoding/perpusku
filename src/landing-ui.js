@@ -4,7 +4,7 @@ import { resolveTheme } from './themes/index.js';
 import { esc, icon, numberLabel, publicFooter, publicHeader, shell, siteFrame, statCards } from './ui.js';
 
 const search = () => `<form class="hero-search" method="get" action="/katalog">${searchBox('', 'Cari judul atau pengarang…')}<button class="primary">Cari Katalog ${icon('arrow')}</button></form>`;
-const books = featured => featured.length ? bookGrid(featured) : '<p class="card empty-state">Belum ada koleksi untuk ditampilkan.</p>';
+const books = (featured, secret) => featured.length ? bookGrid(featured, { secret }) : '<p class="card empty-state">Belum ada koleksi untuk ditampilkan.</p>';
 const visitFallback = '<p class="text2">Informasi kunjungan belum tersedia.</p>';
 
 const shelf = `<svg viewBox="0 0 480 144" aria-hidden="true" focusable="false">
@@ -22,20 +22,20 @@ const floatingBooks = `<svg viewBox="0 0 320 205" aria-hidden="true" focusable="
   <g transform="translate(225 32) rotate(12 29 69)"><rect x="5" y="4" width="56" height="142" rx="10" fill="#221813"/><rect width="56" height="138" rx="10" fill="#a95836"/><path d="M9 11v115" stroke="#cf8662" stroke-width="5"/><path d="M20 26h24m-24 8h19m-19 85h24" stroke="#f2c9a2" stroke-width="2"/></g>
 </svg>`;
 
-function lontarLanding({ title, profileLabel, featured, stats, facts }) {
+function lontarLanding({ title, profileLabel, featured, stats, facts, secret }) {
   return `<main class="wrap content" id="content" data-landing="lontar">
     <section class="lontar-hero"><p class="eyebrow">Perpustakaan · ${esc(profileLabel)}</p><h1>${esc(title)}</h1><p class="hero-lead">Temukan bacaan baru. Telusuri koleksi dan cek ketersediaan buku sebelum berkunjung.</p><div class="shelf-art">${shelf}</div>${search()}</section>
-    <section class="lontar-featured" aria-labelledby="featured-title"><p class="eyebrow">Jelajahi bacaan</p><div class="section-head"><h2 id="featured-title">Koleksi Pilihan</h2><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>${books(featured)}</section>
+    <section class="lontar-featured" aria-labelledby="featured-title"><p class="eyebrow">Jelajahi bacaan</p><div class="section-head"><h2 id="featured-title">Koleksi Pilihan</h2><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>${books(featured, secret)}</section>
     <section class="stats-strip" aria-label="Statistik perpustakaan">${statCards(stats)}</section>
     <section class="lontar-visit" aria-labelledby="visit-title"><p class="eyebrow">Informasi Pengunjung</p><div class="section-head"><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div>${facts.length ? `<div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><h3>${icon(symbol)} ${label}</h3><p>${esc(value)}</p></article>`).join('')}</div>` : visitFallback}</section>
   </main>`;
 }
 
-function arunikaLanding({ title, profileLabel, featured, stats, facts }) {
+function arunikaLanding({ title, profileLabel, featured, stats, facts, secret }) {
   return `<main class="wrap content" id="content" data-landing="arunika">
     <section class="arunika-hero"><div class="arunika-intro"><p class="eyebrow">Perpustakaan · ${esc(profileLabel)}</p><h1>${esc(title)}</h1><p class="hero-lead">Temukan bacaan baru. Telusuri koleksi dan cek ketersediaan buku sebelum berkunjung.</p>${search()}</div><div class="floating-books">${floatingBooks}</div></section>
     <section class="overlap-stats" aria-label="Statistik perpustakaan">${statCards(stats)}</section>
-    <section class="arunika-featured" aria-labelledby="featured-title"><div class="section-head"><div><p class="eyebrow">Jelajahi bacaan</p><h2 id="featured-title">Koleksi Pilihan</h2></div><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>${books(featured)}</section>
+    <section class="arunika-featured" aria-labelledby="featured-title"><div class="section-head"><div><p class="eyebrow">Jelajahi bacaan</p><h2 id="featured-title">Koleksi Pilihan</h2></div><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>${books(featured, secret)}</section>
     <section class="arunika-visit" aria-labelledby="visit-title"><div class="section-head"><div><p class="eyebrow">Informasi Pengunjung</p><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div></div>${facts.length ? `<div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><span class="stat-icon">${icon(symbol)}</span><h3>${label}</h3><p>${esc(value)}</p></article>`).join('')}</div>` : visitFallback}</section>
   </main>`;
 }
@@ -79,7 +79,7 @@ function categoryChips(items) {
   return chips.size ? `<div class="chips editorial-chips" aria-label="Kategori koleksi">${[...chips.values()].join('')}</div>` : '';
 }
 
-function editorialLanding({ title, items, featured, stats, facts, hours }) {
+function editorialLanding({ title, items, featured, stats, facts, hours, secret }) {
   return `<main class="wrap content editorial-home" id="content" data-landing="editorial">
     <section class="editorial-hero"><div class="editorial-intro"><p class="eyebrow">${esc(title)}</p><h1>Buku yang kamu cari, <em>ada di rak kami.</em></h1>
       <p class="hero-lead">${items.length ? `Telusuri <strong>${numberLabel(items.length)} judul</strong> koleksi dan cek ketersediaan eksemplar sebelum berkunjung.` : 'Saat ini ada <strong>0 judul</strong> di katalog. Koleksi akan tampil setelah ditambahkan oleh petugas.'}</p>
@@ -88,7 +88,7 @@ function editorialLanding({ title, items, featured, stats, facts, hours }) {
     </section>
     <section class="editorial-stats" aria-label="Statistik perpustakaan">${stats.map(([, value, label]) => `<div class="stat"><div class="num">${numberLabel(value)}</div><div class="lbl">${label}</div></div>`).join('')}</section>
     <section class="editorial-featured" aria-labelledby="featured-title"><div class="section-head"><div><p class="eyebrow">Dari rak kami</p><h2 id="featured-title">Koleksi Pilihan</h2></div><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>
-      ${featured.length ? bookGrid(featured, { classificationLabel: shortDdc }) : `<div class="card empty-state">${icon('book')}<h3>Belum ada koleksi untuk ditampilkan.</h3><p>Judul pilihan akan muncul di sini saat katalog mulai terisi.</p></div>`}
+      ${featured.length ? bookGrid(featured, { classificationLabel: shortDdc, secret }) : `<div class="card empty-state">${icon('book')}<h3>Belum ada koleksi untuk ditampilkan.</h3><p>Judul pilihan akan muncul di sini saat katalog mulai terisi.</p></div>`}
     </section>
     ${facts.length ? `<section class="editorial-visit" aria-labelledby="visit-title"><div class="section-head"><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div><div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><h3>${icon(symbol)} ${label}</h3><p>${esc(value)}</p></article>`).join('')}</div></section>` : ''}
   </main>`;
@@ -102,6 +102,6 @@ export function landingPage(cfg, profileLabel, items, memberCount) {
   const featured = [...items].sort((a, b) => yearOrder(a.record, b.record)).slice(0, 6);
   const facts = [['Jam layanan', cfg.hours, 'clock'], ['Alamat', cfg.address, 'pin'], ['Telepon', cfg.phone, 'phone'], ['Email', cfg.email, 'mail']].filter(([, value]) => value);
   const { id } = resolveTheme(cfg.theme);
-  const landing = landings.get(id)({ title: cfg.libraryName, profileLabel, items, featured, stats, facts, hours: String(cfg.hours ?? '').trim() });
+  const landing = landings.get(id)({ title: cfg.libraryName, profileLabel, items, featured, stats, facts, hours: String(cfg.hours ?? '').trim(), secret: cfg.appSecret });
   return shell(cfg.libraryName, siteFrame(publicHeader(cfg, '/'), `${landing}${publicFooter(cfg, id === 'editorial' ? profileLabel : undefined)}`), cfg.theme);
 }

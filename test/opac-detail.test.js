@@ -48,18 +48,24 @@ test('catalog cards link to a public detail page with honest availability and no
   await store.checkout({ loanId: randomUUID(), memberId: member.id, recordId: book.id, copyNumber: 1, copyVersion: 0 }, revision);
 
   const katalog = await (await app.request('/katalog')).text();
-  expect(katalog).toContain(`href="/katalog/${book.id}"`);
+  const detailHref = katalog.match(/href="(\/katalog\/[A-Za-z0-9_-]{22})" aria-label="Detail Bumi/)?.[1];
+  expect(detailHref).toBeTruthy();
+  // Public identifier must not expose the record id behind staff copy codes.
+  expect(katalog).not.toContain(book.id);
   const landing = await (await app.request('/')).text();
-  expect(landing).toContain(`href="/katalog/${book.id}"`);
+  expect(landing).toContain(`href="${detailHref}"`);
+  expect(landing).not.toContain(book.id);
+  expect((await app.request(`/katalog/${book.id}`)).status).toBe(404);
 
-  const detail = await app.request(`/katalog/${book.id}`);
+  const detail = await app.request(detailHref);
   expect(detail.status).toBe(200);
   const html = await detail.text();
   expect(html).toContain('Bumi &lt;Manusia&gt;');
   expect(html).toContain('Sastra (800)');
   expect(html).toContain('href="https://example.org/bumi.pdf" target="_blank" rel="noopener noreferrer"');
   expect(html).toContain('Pramoedya (1980). Bumi &lt;Manusia&gt;. Hasta Mitra. ISBN 9789799731235.');
-  expect(html).toContain(`href="/katalog/${related.id}"`);
+  expect(html).not.toContain(related.id);
+  expect(html).toMatch(/href="\/katalog\/[A-Za-z0-9_-]{22}"/);
   expect(html).not.toContain('Filosofi Teras');
   expect(html).not.toContain('Nama Rahasia');
   expect(html).not.toContain('AG-777');
@@ -73,16 +79,21 @@ test('detail 404s unknown and demo records publicly, staff may open demo', () =>
   expect((await app.request('/katalog/tidak-ada')).status).toBe(404);
   const records = await store.listRecords();
   const demo = records.find(r => r.kind !== 'book') || records[0];
-  const pub = await app.request(`/katalog/${demo.id}`);
+  expect((await app.request(`/katalog/${demo.id}`)).status).toBe(404);
   if (demo.kind !== 'book') {
-    expect(pub.status).toBe(404);
-    expect((await app.request(`/katalog/${demo.id}`, { headers: { cookie } })).status).toBe(200);
+    const staffCatalog = await (await app.request('/katalog', { headers: { cookie } })).text();
+    const demoHref = staffCatalog.match(/href="(\/katalog\/[A-Za-z0-9_-]{22})" aria-label="Detail Contoh/)?.[1];
+    expect(demoHref).toBeTruthy();
+    expect((await app.request(demoHref)).status).toBe(404);
+    expect((await app.request(demoHref, { headers: { cookie } })).status).toBe(200);
   }
 }));
 
 test('legacy bad documentUrl is never rendered as href', () => fixture(async (app, store) => {
   const book = await store.addRecord({ title: 'Buku Lama', author: 'Penulis', copies: 1, documentUrl: 'javascript:alert(1)', kind: 'book' });
-  const html = await (await app.request(`/katalog/${book.id}`)).text();
+  const katalog = await (await app.request('/katalog')).text();
+  const href = katalog.match(/href="(\/katalog\/[A-Za-z0-9_-]{22})"/)[1];
+  const html = await (await app.request(href)).text();
   expect(html).not.toContain('javascript:');
   expect(html).not.toContain('Baca dokumen');
 }));
@@ -96,6 +107,11 @@ test('records API stores documentUrl and rejects bad URL', () => fixture(async (
   expect(created.copies).toBe(2);
   const bad = await app.request('/api/records', json({ title: 'Buku Jahat', author: 'Penulis', documentUrl: 'data:text/html,hi' }));
   expect(bad.status).toBe(400);
+  const magazine = await app.request('/api/records', json({ title: 'Majalah Uji', author: 'Redaksi', kind: 'Majalah' }));
+  expect(magazine.status).toBe(201);
+  expect((await magazine.json()).kind).toBe('Majalah');
+  const reserved = await app.request('/api/records', json({ title: 'Demo Palsu', author: 'X', kind: 'demo' }));
+  expect(reserved.status).toBe(400);
 }));
 
 test('circulation scan box offers camera scan with honest fallbacks and no auto-confirm', () => fixture(async (app, store, cookie) => {
