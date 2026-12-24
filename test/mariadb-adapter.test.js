@@ -53,15 +53,15 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_
 
     // The database itself rejects a second active loan for the same copy,
     // an orphan member, and deleting a referenced record.
-    const insertRaw = (id, memberId, recordId, returnedAt) => conn.query(
+    const insertRaw = (id, memberId, recordId, returnedAt, copyNumber = 1) => conn.query(
       'INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,?)',
-      [id, memberId, recordId, 1, loan.loanedAt, loan.dueAt, returnedAt, returnedAt ? null : 1]);
+      [id, memberId, recordId, copyNumber, loan.loanedAt, loan.dueAt, returnedAt, returnedAt ? null : copyNumber]);
     // CHECK ties active_copy to returned_at for any writer, not just the app.
     await expect(conn.query(
       'INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,1)',
       [randomUUID(), member.id, record.id, 2, loan.loanedAt, loan.dueAt, loan.loanedAt])).rejects.toThrow();
     await expect(insertRaw(randomUUID(), member.id, record.id, null)).rejects.toMatchObject({ code: 'ER_DUP_ENTRY' });
-    await expect(insertRaw(randomUUID(), randomUUID(), record.id, null))
+    await expect(insertRaw(randomUUID(), randomUUID(), record.id, null, 2))
       .rejects.toMatchObject({ code: 'ER_NO_REFERENCED_ROW_2' });
     await expect(conn.query('DELETE FROM records WHERE id=?', [record.id]))
       .rejects.toMatchObject({ code: 'ER_ROW_IS_REFERENCED_2' });
