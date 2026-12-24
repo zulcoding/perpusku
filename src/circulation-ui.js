@@ -112,7 +112,13 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
                 // Stop/close during detect wins: never submit after close.
                 if (done || gen !== generation) return;
                 const limit = scan.maxLength > 0 ? scan.maxLength : 96;
-                const hit = found.find(code => { const v = code.rawValue?.trim(); return v && v.length <= limit && checksumOk(code.format, v); });
+                // Prefer library codes (QR/Code128/39) and ISBNs over retail
+                // barcodes that happen to be in frame at the same time.
+                const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
+                  : code.format === 'ean_13' && /^97[89]/.test(code.rawValue.trim()) ? 1 : 2;
+                const hit = found
+                  .filter(code => { const v = code.rawValue?.trim(); return v && v.length <= limit && checksumOk(code.format, v); })
+                  .sort((a, b) => rank(a) - rank(b))[0];
                 if (!hit) {
                   if (found.some(code => (code.rawValue?.trim().length || 0) > limit)) status.textContent = 'Kode terdeteksi terlalu panjang, tidak dipakai. Pakai pemindai USB atau ketik kode.';
                   return;

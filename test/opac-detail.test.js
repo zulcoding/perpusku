@@ -112,6 +112,13 @@ test('records API stores documentUrl and rejects bad URL', () => fixture(async (
   expect((await magazine.json()).kind).toBe('Majalah');
   const reserved = await app.request('/api/records', json({ title: 'Demo Palsu', author: 'X', kind: 'demo' }));
   expect(reserved.status).toBe(400);
+  // API representation round-trips: omitted year returns null and posts back.
+  const noYear = await app.request('/api/records', json({ title: 'Tanpa Tahun', author: 'Penulis' }));
+  expect(noYear.status).toBe(201);
+  const noYearBody = await noYear.json();
+  expect(noYearBody.year).toBeNull();
+  const roundTrip = await app.request('/api/records', json({ ...noYearBody, title: 'Tanpa Tahun Lagi' }));
+  expect(roundTrip.status).toBe(201);
 }));
 
 test('circulation scan box offers camera scan with honest fallbacks and no auto-confirm', () => fixture(async (app, store, cookie) => {
@@ -129,6 +136,7 @@ test('circulation scan box offers camera scan with honest fallbacks and no auto-
   expect(html).toContain('generation');
   expect(html).toContain('camBtn.disabled = true');
   expect(html).toContain('pending.getTracks()');
+  expect(html).toContain('rank(a) - rank(b)');
   expect(html).not.toContain('Konfirmasi Pengembalian</button> <a');
   // Overlength QR must be rejected, never truncated into another code.
   expect(html).not.toContain('.slice(0, scan.maxLength');

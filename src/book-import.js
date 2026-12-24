@@ -37,7 +37,7 @@ export function normalizeBook(input, row) {
   const rawYear = valueFor(input, 'year'); const rawCopies = valueFor(input, 'copies');
   const rawDocumentUrl = valueFor(input, 'documentUrl');
   const documentUrl = validDocumentUrl(rawDocumentUrl);
-  if (rawDocumentUrl !== undefined && String(rawDocumentUrl).trim() !== '' && !documentUrl) return { error: { row, reason: 'tautan dokumen harus URL https yang valid' } };
+  if (rawDocumentUrl !== undefined && rawDocumentUrl !== null && String(rawDocumentUrl).trim() !== '' && !documentUrl) return { error: { row, reason: 'tautan dokumen harus URL https yang valid' } };
   if (!title) return { error: { row, reason: 'judul wajib diisi' } };
   if (!author) return { error: { row, reason: 'pengarang wajib diisi' } };
   if (String(valueFor(input, 'title') ?? '').trim().length > MAX_TEXT.title) return { error: { row, reason: 'judul terlalu panjang (maks. 255)' } };
@@ -45,12 +45,12 @@ export function normalizeBook(input, row) {
   if (isbn && !/^(?:\d{9}[\dX]|\d{13})$/.test(isbn)) return { error: { row, reason: 'ISBN harus 10 atau 13 digit' } };
   if (isbn && !validIsbn(isbn)) return { error: { row, reason: 'checksum ISBN tidak valid' } };
   let year = null;
-  if (rawYear !== undefined && String(rawYear).trim() !== '') {
+  if (rawYear !== undefined && rawYear !== null && String(rawYear).trim() !== '') {
     year = Number(rawYear);
     if (!Number.isInteger(year) || year < 1000 || year > new Date().getFullYear() + 1) return { error: { row, reason: 'tahun tidak valid' } };
   }
   let copies = 1;
-  if (rawCopies !== undefined && String(rawCopies).trim() !== '') {
+  if (rawCopies !== undefined && rawCopies !== null && String(rawCopies).trim() !== '') {
     copies = Number(rawCopies);
     if (!Number.isInteger(copies) || copies < 1 || copies > 100000) return { error: { row, reason: 'eksemplar harus bilangan 1–100000' } };
   }
