@@ -71,6 +71,13 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         // control character (and overlength) instead of submitting a
         // mutated value.
         const scanValueOk = (value, limit) => value.length <= limit && !/[\\u0000-\\u001f\\u007f]/.test(value);
+        // Only shapes the active field can resolve may compete: a publisher
+        // URL QR on a book cover must not outrank the ISBN beside it, and a
+        // book code must not fill the member field (or vice versa).
+        const scanShapeOk = (value, field) => field === 'member'
+          ? /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value)
+          : /^[A-Za-z0-9_-]+:[1-9][0-9]*$/.test(value)
+            || /^(?:[0-9]{9}[0-9Xx]|[0-9]{13})$/.test(value.replace(/[\\s-]/g, ''));
         const checksumOk = (format, value) => {
           if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\\d+$/.test(value)) return true;
           const digits = [...value].map(Number), check = digits.pop();
@@ -122,7 +129,7 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
                 const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
                   : code.format === 'ean_13' && /^97[89]/.test(code.rawValue.trim()) ? 1 : 2;
                 const hit = found
-                  .filter(code => { const v = code.rawValue?.trim(); return v && scanValueOk(v, limit) && checksumOk(code.format, v); })
+                  .filter(code => { const v = code.rawValue?.trim(); return v && scanValueOk(v, limit) && scanShapeOk(v, scan.name) && checksumOk(code.format, v); })
                   .sort((a, b) => rank(a) - rank(b))[0];
                 if (!hit) {
                   if (found.some(code => { const v = code.rawValue?.trim(); return v && !scanValueOk(v, limit); })) status.textContent = 'Kode terdeteksi tidak valid atau terlalu panjang, tidak dipakai. Pakai pemindai USB atau ketik kode.';

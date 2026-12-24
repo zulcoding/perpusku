@@ -162,4 +162,18 @@ test('circulation scan box offers camera scan with honest fallbacks and no auto-
   expect(scanValueOk('AG-\r001', 64)).toBe(false);
   expect(scanValueOk('AG-\t001', 64)).toBe(false);
   expect(scanValueOk('A'.repeat(65), 64)).toBe(false);
+  // Mixed frame: only shapes the active field resolves may compete, so a
+  // publisher URL QR cannot outrank the ISBN beside it.
+  const shape = html.match(/const scanShapeOk = \(value, field\) =>[\s\S]*?;\n/);
+  expect(shape).not.toBeNull();
+  const scanShapeOk = new Function(`${shape[0]}; return scanShapeOk;`)();
+  expect(scanShapeOk('AG-001', 'member')).toBe(true);
+  expect(scanShapeOk('https://publisher.example/book', 'member')).toBe(false);
+  expect(scanShapeOk('9786021234564', 'member')).toBe(true);
+  expect(scanShapeOk('123e4567-e89b-12d3-a456-426614174000:2', 'book')).toBe(true);
+  expect(scanShapeOk('9786021234564', 'book')).toBe(true);
+  expect(scanShapeOk('978-602-123-456-4', 'book')).toBe(true);
+  expect(scanShapeOk('https://publisher.example/book', 'book')).toBe(false);
+  expect(scanShapeOk('https://publisher.example:8080', 'book')).toBe(false);
+  expect(scanShapeOk('AG-001', 'book')).toBe(false);
 }));
