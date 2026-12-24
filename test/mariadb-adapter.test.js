@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { hashPw, MySqlStore } from '../src/store.js';
 
 // MariaDB-only adapter guarantees (ADR-0007 PR2): migration record +
-// checksum refusal, generated active_copy, FK RESTRICT, one active loan
+// checksum refusal, active_copy CHECK, FK RESTRICT, one active loan
 // per copy enforced by the database itself, returned history coexists.
 // Runs only against a dedicated empty disposable database, like the
 // storage contract suite; CI provides MariaDB 10.11.
@@ -101,14 +101,14 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${legacyName} (TEST_MA
     // loan still NULL), no CHECK, no FKs, no schema_migrations.
     await conn.query('CREATE TABLE app_config (k VARCHAR(64) PRIMARY KEY, v JSON NOT NULL)');
     await conn.query('CREATE TABLE admins (id VARCHAR(36) PRIMARY KEY, username VARCHAR(128) UNIQUE NOT NULL, password_hash VARCHAR(255) NOT NULL)');
-    await conn.query('CREATE TABLE records (id VARCHAR(36) PRIMARY KEY, title VARCHAR(255) NOT NULL, author VARCHAR(255) NOT NULL, kind VARCHAR(64) NOT NULL, copies INT UNSIGNED NOT NULL DEFAULT 1)');
+    await conn.query('CREATE TABLE records (id VARCHAR(36) PRIMARY KEY, title VARCHAR(255) NOT NULL, author VARCHAR(255) NOT NULL, kind VARCHAR(64) NOT NULL, copies INT UNSIGNED NOT NULL DEFAULT 1) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
     await conn.query(`CREATE TABLE members (id VARCHAR(36) PRIMARY KEY,
       code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin UNIQUE NOT NULL,
       name VARCHAR(120) NOT NULL, created_at CHAR(24) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     await conn.query(`CREATE TABLE loans (id VARCHAR(36) PRIMARY KEY, member_id VARCHAR(36) NOT NULL,
       record_id VARCHAR(36) NOT NULL, copy_number INT UNSIGNED NOT NULL,
       loaned_at CHAR(24) NOT NULL, due_at CHAR(24) NOT NULL, returned_at CHAR(24) NULL,
-      active_copy INT UNSIGNED NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+      active_copy INT UNSIGNED NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`);
     const memberId = randomUUID(), recordId = randomUUID(), activeLoan = randomUUID(), returnedLoan = randomUUID();
     const config = { installed: true, profile: 'small', libraryName: 'Legacy', appSecret: randomUUID() };
     await conn.query("INSERT INTO app_config(k,v) VALUES('main',?)", [JSON.stringify(config)]);

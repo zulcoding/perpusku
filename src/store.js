@@ -186,6 +186,7 @@ const MARIA_MIGRATION_V1 = [
   `ALTER TABLE loans ADD CONSTRAINT loans_active_copy_consistent
           CHECK ((returned_at IS NULL AND active_copy IS NOT NULL AND active_copy = copy_number) OR (returned_at IS NOT NULL AND active_copy IS NULL))`,
   'ALTER TABLE loans ADD UNIQUE KEY one_active_loan_per_copy (record_id, active_copy)',
+  'ALTER TABLE loans MODIFY COLUMN <member_id|record_id> VARCHAR(36) CHARACTER SET <parent charset> COLLATE <parent collation> NOT NULL',
   'ALTER TABLE loans ADD CONSTRAINT fk_loans_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE RESTRICT',
   'ALTER TABLE loans ADD CONSTRAINT fk_loans_record FOREIGN KEY (record_id) REFERENCES records(id) ON DELETE RESTRICT',
 ];
@@ -194,7 +195,7 @@ const mariaMigrationChecksum = createHash('sha256').update(MARIA_MIGRATION_V1.jo
 async function migrateMariaDb(pool) {
   const conn = await pool.getConnection();
   try {
-    const [[lock]] = await conn.query("SELECT GET_LOCK('perpusku_migrations', 10) AS got");
+    const [[lock]] = await conn.query("SELECT GET_LOCK(CONCAT('perpusku_migrations:', DATABASE()), 10) AS got");
     if (lock.got !== 1) throw new Error('schema migration lock unavailable; refusing to start');
     try {
       await conn.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INT PRIMARY KEY, checksum CHAR(64) NOT NULL, applied_at CHAR(24) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
@@ -240,6 +241,20 @@ async function migrateMariaDb(pool) {
           CHECK ((returned_at IS NULL AND active_copy IS NOT NULL AND active_copy = copy_number) OR (returned_at IS NOT NULL AND active_copy IS NULL))`);
       const [indexes] = await conn.query("SHOW INDEX FROM loans WHERE Key_name='one_active_loan_per_copy'");
       if (!indexes.length) await conn.query('ALTER TABLE loans ADD UNIQUE KEY one_active_loan_per_copy (record_id, active_copy)');
+      // Legacy tables inherit the database collation while loans was created
+      // utf8mb4; FK creation fails (errno 150) when string columns differ in
+      // charset/collation, so align each loan column to its parent id first.
+      const [charsets] = await conn.query(`SELECT TABLE_NAME AS tbl, COLUMN_NAME AS col,
+        CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND ((TABLE_NAME='members' AND COLUMN_NAME='id')
+          OR (TABLE_NAME='records' AND COLUMN_NAME='id')
+          OR (TABLE_NAME='loans' AND COLUMN_NAME IN ('member_id','record_id')))`);
+      const charsetOf = (tbl, col) => charsets.find(r => r.tbl === tbl && r.col === col);
+      for (const [loanColumn, parent] of [['member_id', 'members'], ['record_id', 'records']]) {
+        const child = charsetOf('loans', loanColumn), ref = charsetOf(parent, 'id');
+        if (child && ref && (child.charset !== ref.charset || child.collation !== ref.collation))
+          await conn.query(`ALTER TABLE loans MODIFY COLUMN ${loanColumn} VARCHAR(36) CHARACTER SET ${ref.charset} COLLATE ${ref.collation} NOT NULL`);
+      }
       const [fks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.REFERENTIAL_CONSTRAINTS
         WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME='loans'`);
       const fkNames = new Set(fks.map(r => r.name));
@@ -250,7 +265,7 @@ async function migrateMariaDb(pool) {
       await conn.query('INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (1, ?, ?)',
         [mariaMigrationChecksum, new Date().toISOString()]);
     } finally {
-      await conn.query("SELECT RELEASE_LOCK('perpusku_migrations')").catch(() => {});
+      await conn.query("SELECT RELEASE_LOCK(CONCAT('perpusku_migrations:', DATABASE()))").catch(() => {});
     }
   } finally { conn.release(); }
 }
