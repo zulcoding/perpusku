@@ -68,9 +68,17 @@ export class FileStore {
   serialize(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
   async load() { if (this.data) return this.data;
     if (!this.loading) this.loading = (async () => { await mkdir(this.dir, { recursive: true });
+      let raw = null;
+      try { raw = await readFile(this.file, 'utf8'); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
       let data;
-      try { data = JSON.parse(await readFile(this.file, 'utf8')); }
-      catch (e) { if (e.code !== 'ENOENT') throw e; data = { config: {}, admins: [], records: [] }; }
+      if (raw === null) data = { config: {}, admins: [], records: [] };
+      else {
+        // Never surface the parser error: its snippet can contain patron
+        // data from db.json, and startup errors go to operator logs.
+        try { data = JSON.parse(raw); }
+        catch { throw new Error('db.json contains invalid JSON; fix or restore it from backup, then restart'); }
+      }
       const empty = data && JSON.stringify(data.config) === '{}' && ['admins', 'records'].every(k => Array.isArray(data[k]) && data[k].length === 0) && ['members', 'loans'].every(k => data[k] === undefined || (Array.isArray(data[k]) && data[k].length === 0));
       if (!empty) validateBackup(data);
       this.data = { members: [], loans: [], ...data }; return this.data; })().finally(() => { this.loading = null; });
