@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID, scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
-import { CirculationError, checkoutCopy, isActive, registerMember, returnLoan, validateCirculation } from './circulation.js';
+import { CirculationError, checkoutCopy, registerMember, returnLoan, validateCirculation } from './circulation.js';
 import { assertStoreContract } from './storage/contracts.js';
 
 export const hashPw = (pw) => { const s = randomBytes(16).toString('hex'); return `scrypt:${s}:${scryptSync(pw, s, 64).toString('hex')}`; };
@@ -88,7 +88,6 @@ export class FileStore {
   async updateConfigFields(fields, fence, expectedProfile) {
     await this.mutate(d => { d.config = mergeConfig(d.config, fields, expectedProfile); }, fence, fencesConfigWrites(fields));
   }
-  async createAdmin(username, passwordHash) { await this.mutate(d => { d.admins = [{ id: randomUUID(), username, passwordHash }]; }); }
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
   async listRecords() { return structuredClone((await this.load()).records); }
   async addRecord(r, fence) { return this.mutate(d => { const rec = { id: randomUUID(), ...r }; d.records.push(rec); return rec; }, fence); }
@@ -151,36 +150,111 @@ const SELECT_MEMBERS = 'SELECT id,code,name,created_at AS createdAt FROM members
 const SELECT_LOANS = 'SELECT id,member_id AS memberId,record_id AS recordId,copy_number AS copyNumber,loaned_at AS loanedAt,due_at AS dueAt,returned_at AS returnedAt FROM loans';
 const insertRecord = (conn, r) => conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies,document_url) VALUES(?,?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies ?? 1, r.documentUrl || null]);
 const insertMember = (conn, m) => conn.query('INSERT INTO members (id,code,name,created_at) VALUES(?,?,?,?)', [m.id, m.code, m.name, m.createdAt]);
-const insertLoan = (conn, l) => conn.query('INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,?)', [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt, isActive(l) ? l.copyNumber : null]);
+const insertLoan = (conn, l) => conn.query('INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at) VALUES(?,?,?,?,?,?,?)', [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt]);
+const recordRow = row => Object.fromEntries(Object.entries(row).filter(([k, v]) => v !== null || !['publisher','year','isbn','classification','documentUrl'].includes(k)));
 const configValue = rows => rows[0] ? (typeof rows[0].v === 'string' ? JSON.parse(rows[0].v) : rows[0].v) : {};
+
+// Hand-written MariaDB migration v1 (ADR-0007 PR2). Every statement is
+// idempotent because MariaDB DDL implicit-commits: a crash mid-migration
+// reruns from the top and completes, and pre-PR2 databases (tables without
+// schema_migrations) upgrade in place. The version row is written last;
+// a stored checksum that differs from the code refuses startup.
+const MARIA_MIGRATION_V1 = [
+  "CREATE TABLE IF NOT EXISTS app_config (k VARCHAR(64) PRIMARY KEY, v JSON NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+  "CREATE TABLE IF NOT EXISTS admins (id VARCHAR(36) PRIMARY KEY, username VARCHAR(128) UNIQUE NOT NULL, password_hash VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+  "CREATE TABLE IF NOT EXISTS records (id VARCHAR(36) PRIMARY KEY, title VARCHAR(255) NOT NULL, author VARCHAR(255) NOT NULL, kind VARCHAR(64) NOT NULL, publisher VARCHAR(255) NULL, publication_year SMALLINT UNSIGNED NULL, isbn VARCHAR(32) NULL, classification VARCHAR(128) NULL, copies INT UNSIGNED NOT NULL DEFAULT 1, document_url VARCHAR(2048) NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+  `CREATE TABLE IF NOT EXISTS members (
+    id VARCHAR(36) PRIMARY KEY, code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin UNIQUE NOT NULL,
+    name VARCHAR(120) NOT NULL, created_at CHAR(24) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS loans (
+    id VARCHAR(36) PRIMARY KEY, member_id VARCHAR(36) NOT NULL, record_id VARCHAR(36) NOT NULL,
+    copy_number INT UNSIGNED NOT NULL, loaned_at CHAR(24) NOT NULL, due_at CHAR(24) NOT NULL, returned_at CHAR(24) NULL,
+    active_copy INT UNSIGNED GENERATED ALWAYS AS (CASE WHEN returned_at IS NULL THEN copy_number ELSE NULL END) PERSISTENT,
+    UNIQUE KEY one_active_loan_per_copy (record_id, active_copy),
+    KEY copy_history (record_id, copy_number),
+    CONSTRAINT fk_loans_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_loans_record FOREIGN KEY (record_id) REFERENCES records(id) ON DELETE RESTRICT
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // Pre-PR2 upgrades, each guarded by an information_schema probe in code:
+  'records-add-missing-columns', 'loans-drop-manual-active-check',
+  'loans-active-copy-generated', 'loans-add-unique-one-active',
+  'loans-add-fk-member', 'loans-add-fk-record',
+];
+const mariaMigrationChecksum = createHash('sha256').update(MARIA_MIGRATION_V1.join('\n')).digest('hex');
+
+async function migrateMariaDb(pool) {
+  const conn = await pool.getConnection();
+  try {
+    const [[lock]] = await conn.query("SELECT GET_LOCK('perpusku_migrations', 10) AS got");
+    if (lock.got !== 1) throw new Error('schema migration lock unavailable; refusing to start');
+    try {
+      await conn.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INT PRIMARY KEY, checksum CHAR(64) NOT NULL, applied_at CHAR(24) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+      const [applied] = await conn.query('SELECT version, checksum FROM schema_migrations WHERE version=1');
+      if (applied.length) {
+        if (applied[0].checksum !== mariaMigrationChecksum)
+          throw new Error('schema_migrations checksum mismatch for version 1; refusing to start');
+        return;
+      }
+      for (const statement of MARIA_MIGRATION_V1.slice(0, 5)) await conn.query(statement);
+      const [columns] = await conn.query('SHOW COLUMNS FROM records');
+      const present = new Set(columns.map(c => c.Field));
+      const additions = { publisher: 'VARCHAR(255) NULL', publication_year: 'SMALLINT UNSIGNED NULL', isbn: 'VARCHAR(32) NULL', classification: 'VARCHAR(128) NULL', copies: 'INT UNSIGNED NOT NULL DEFAULT 1', document_url: 'VARCHAR(2048) NULL' };
+      for (const [name, definition] of Object.entries(additions)) if (!present.has(name)) {
+        try { await conn.query(`ALTER TABLE records ADD COLUMN ${name} ${definition}`); }
+        catch (e) { if (e.code !== 'ER_DUP_FIELDNAME') throw e; }
+      }
+      const [loanColumns] = await conn.query('SHOW COLUMNS FROM loans');
+      const active = loanColumns.find(c => c.Field === 'active_copy');
+      if (!active) {
+        await conn.query('ALTER TABLE loans ADD COLUMN active_copy INT UNSIGNED GENERATED ALWAYS AS (CASE WHEN returned_at IS NULL THEN copy_number ELSE NULL END) PERSISTENT');
+      } else if (!/generated/i.test(active.Extra || '')) {
+        const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
+          WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK'`);
+        for (const { name } of checks) await conn.query(`ALTER TABLE loans DROP CONSTRAINT \`${name.replace(/`/g, '')}\``);
+        await conn.query('ALTER TABLE loans MODIFY COLUMN active_copy INT UNSIGNED GENERATED ALWAYS AS (CASE WHEN returned_at IS NULL THEN copy_number ELSE NULL END) PERSISTENT');
+      }
+      const [indexes] = await conn.query("SHOW INDEX FROM loans WHERE Key_name='one_active_loan_per_copy'");
+      if (!indexes.length) await conn.query('ALTER TABLE loans ADD UNIQUE KEY one_active_loan_per_copy (record_id, active_copy)');
+      const [fks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.REFERENTIAL_CONSTRAINTS
+        WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME='loans'`);
+      const fkNames = new Set(fks.map(r => r.name));
+      if (!fkNames.has('fk_loans_member'))
+        await conn.query('ALTER TABLE loans ADD CONSTRAINT fk_loans_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE RESTRICT');
+      if (!fkNames.has('fk_loans_record'))
+        await conn.query('ALTER TABLE loans ADD CONSTRAINT fk_loans_record FOREIGN KEY (record_id) REFERENCES records(id) ON DELETE RESTRICT');
+      await conn.query('INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (1, ?, ?)',
+        [mariaMigrationChecksum, new Date().toISOString()]);
+    } finally {
+      await conn.query("SELECT RELEASE_LOCK('perpusku_migrations')").catch(() => {});
+    }
+  } finally { conn.release(); }
+}
+
+// Retry only deadlock / lock-wait-timeout, whole transaction, bounded.
+// Preconditions (fence, revision, domain rules) recheck on every attempt
+// because the write callback runs again from the top.
+const DEADLOCK_CODES = new Set(['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT']);
+async function withDeadlockRetry(run) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await run(); }
+    catch (e) {
+      if (!DEADLOCK_CODES.has(e.code) || attempt >= 3) throw e;
+      await new Promise(resolve => setTimeout(resolve, attempt * 25));
+    }
+  }
+}
 
 export class MySqlStore {
   constructor(url) { this.url = url; this.pool = null; this.ready = null; this.queue = Promise.resolve(); }
   serialize(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
   async db() {
     if (!this.ready) this.ready = (async () => {
-      if (!this.pool) { const mysql = (await import('mysql2/promise')).default; this.pool = mysql.createPool(this.url); }
-      await this.pool.query('CREATE TABLE IF NOT EXISTS app_config (k VARCHAR(64) PRIMARY KEY, v JSON NOT NULL)');
-      await this.pool.query('CREATE TABLE IF NOT EXISTS admins (id VARCHAR(36) PRIMARY KEY, username VARCHAR(128) UNIQUE NOT NULL, password_hash VARCHAR(255) NOT NULL)');
-      await this.pool.query('CREATE TABLE IF NOT EXISTS records (id VARCHAR(36) PRIMARY KEY, title VARCHAR(255) NOT NULL, author VARCHAR(255) NOT NULL, kind VARCHAR(64) NOT NULL)');
-      const [columns] = await this.pool.query('SHOW COLUMNS FROM records'); const present = new Set(columns.map(c => c.Field));
-      const additions = { publisher: 'VARCHAR(255) NULL', publication_year: 'SMALLINT UNSIGNED NULL', isbn: 'VARCHAR(32) NULL', classification: 'VARCHAR(128) NULL', copies: 'INT UNSIGNED NOT NULL DEFAULT 1', document_url: 'VARCHAR(2048) NULL' };
-      for (const [name, definition] of Object.entries(additions)) if (!present.has(name)) {
-        try { await this.pool.query(`ALTER TABLE records ADD COLUMN ${name} ${definition}`); }
-        catch (e) { if (e.code !== 'ER_DUP_FIELDNAME') throw e; }
+      if (!this.pool) {
+        const mysql = (await import('mysql2/promise')).default;
+        this.pool = mysql.createPool({ uri: this.url, connectionLimit: 5, waitForConnections: true, queueLimit: 20 });
       }
-      await this.pool.query(`CREATE TABLE IF NOT EXISTS members (
-        id VARCHAR(36) PRIMARY KEY, code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin UNIQUE NOT NULL,
-        name VARCHAR(120) NOT NULL, created_at CHAR(24) NOT NULL
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
-      await this.pool.query(`CREATE TABLE IF NOT EXISTS loans (
-        id VARCHAR(36) PRIMARY KEY, member_id VARCHAR(36) NOT NULL, record_id VARCHAR(36) NOT NULL,
-        copy_number INT UNSIGNED NOT NULL, loaned_at CHAR(24) NOT NULL, due_at CHAR(24) NOT NULL, returned_at CHAR(24) NULL,
-        active_copy INT UNSIGNED NULL,
-        CHECK ((returned_at IS NULL AND active_copy IS NOT NULL AND active_copy = copy_number) OR (returned_at IS NOT NULL AND active_copy IS NULL)),
-        UNIQUE KEY one_active_loan_per_copy (record_id, active_copy),
-        KEY copy_history (record_id, copy_number)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+      await migrateMariaDb(this.pool);
     })().catch(e => { this.ready = null; throw e; });
     await this.ready; return this.pool;
   }
@@ -189,7 +263,7 @@ export class MySqlStore {
     const [rows] = await (await this.db()).query(configSnapshotQuery);
     return decodeConfigSnapshot(rows);
   }
-  async fencedWrite(fence, invalidate, write) { return this.serialize(async () => {
+  async fencedWrite(fence, invalidate, write) { return this.serialize(() => withDeadlockRetry(async () => {
     const conn = await (await this.db()).getConnection();
     try {
       await conn.beginTransaction();
@@ -202,15 +276,14 @@ export class MySqlStore {
       if (invalidate) await writeMysqlConfig(conn, 'generation', current.gen + 1);
       await conn.commit();
       return result;
-    } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
-  }); }
+    } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
+  })); }
   async updateConfigFields(fields, fence, expectedProfile) {
     await this.fencedWrite(fence, fencesConfigWrites(fields), (conn, config) =>
       writeMysqlConfig(conn, 'main', mergeConfig(config, fields, expectedProfile)));
   }
-  async createAdmin(u, h) { const db = await this.db(); await db.query('DELETE FROM admins'); await db.query('INSERT INTO admins VALUES(?,?,?)', [randomUUID(), u, h]); }
   async findAdmin(u) { const [r] = await (await this.db()).query('SELECT username, password_hash AS passwordHash FROM admins WHERE username=?', [u]); return r[0] || null; }
-  async listRecords() { const [r] = await (await this.db()).query(`${SELECT_RECORDS} ORDER BY title`); return r; }
+  async listRecords() { const [r] = await (await this.db()).query(`${SELECT_RECORDS} ORDER BY title`); return r.map(recordRow); }
   async addRecord(r, fence) { return this.fencedWrite(fence, false, async conn => {
     const rec = { id: randomUUID(), copies: 1, ...r };
     await insertRecord(conn, rec);
@@ -227,7 +300,7 @@ export class MySqlStore {
     }
     return { inserted, skipped };
   }); }
-  async install(config, username, passwordHash, demo) { const db = await this.db(); const conn = await db.getConnection();
+  async install(config, username, passwordHash, demo) { const db = await this.db(); return withDeadlockRetry(async () => { const conn = await db.getConnection();
     try { await conn.beginTransaction();
       const [r] = await conn.query("SELECT v FROM app_config WHERE k='main' FOR UPDATE");
       const cur = r[0] ? (typeof r[0].v === 'string' ? JSON.parse(r[0].v) : r[0].v) : {};
@@ -237,7 +310,7 @@ export class MySqlStore {
       await conn.query('INSERT INTO admins VALUES(?,?,?)', [randomUUID(), username, passwordHash]);
       await conn.query('INSERT INTO records (id,title,author,kind,copies) VALUES(?,?,?,?,?)', [randomUUID(), demo.title, demo.author, demo.kind, 1]);
       await conn.query("INSERT INTO app_config(k,v) VALUES('main',?) ON DUPLICATE KEY UPDATE v=VALUES(v)", [JSON.stringify(config)]);
-      await conn.commit(); return true; } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); } }
+      await conn.commit(); return true; } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); } }); }
   async circulate(revision, fence, fn) { return this.fencedWrite(fence, false, (conn, config) => {
     checkRevision(config, revision);
     return fn(conn);
@@ -249,16 +322,20 @@ export class MySqlStore {
     return member;
   }); }
   async checkout(input, revision, fence) { return this.circulate(revision, fence, async conn => {
-    const [members] = await conn.query(`${SELECT_MEMBERS} WHERE id=?`, [input.memberId]);
-    const [records] = await conn.query(`${SELECT_RECORDS} WHERE id=?`, [input.recordId]);
+    const [members] = await conn.query(`${SELECT_MEMBERS} WHERE id=? FOR UPDATE`, [input.memberId]);
+    const [records] = await conn.query(`${SELECT_RECORDS} WHERE id=? FOR UPDATE`, [input.recordId]);
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=? OR (record_id=? AND copy_number=?)`, [input.loanId, input.recordId, input.copyNumber]);
     const loan = checkoutCopy({ members, records, loans }, input);
-    await insertLoan(conn, loan); return loan;
+    try { await insertLoan(conn, loan); }
+    catch (e) { if (e.code === 'ER_DUP_ENTRY') throw new CirculationError(409, 'Eksemplar sedang dipinjam.'); throw e; }
+    return loan;
   }); }
   async checkin(id, revision, fence) { return this.circulate(revision, fence, async conn => {
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=?`, [id]);
     const loan = returnLoan(loans, id);
-    await conn.query('UPDATE loans SET returned_at=?,active_copy=NULL WHERE id=?', [loan.returnedAt, loan.id]); return loan;
+    const [result] = await conn.query('UPDATE loans SET returned_at=? WHERE id=? AND returned_at IS NULL', [loan.returnedAt, loan.id]);
+    if (result.affectedRows !== 1) throw new CirculationError(409, 'Pinjaman sudah dikembalikan.');
+    return loan;
   }); }
   async snapshot(includeAdmin = false) {
     const conn = await (await this.db()).getConnection();
@@ -270,13 +347,13 @@ export class MySqlStore {
       const [loans] = await conn.query(SELECT_LOANS);
       const [rows] = await conn.query("SELECT v FROM app_config WHERE k='main'");
       const config = configValue(rows);
-      const result = { records, members, loans };
+      const result = { records: records.map(recordRow), members, loans };
       if (includeAdmin) {
         const [admins] = await conn.query('SELECT id,username,password_hash AS passwordHash FROM admins');
         Object.assign(result, { config: backupConfig(config), admins });
       } else result.revision = config.installed ? circulationRevision(config) : null;
       await conn.commit(); return result;
-    } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+    } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
   }
   async circulationSnapshot() { return this.snapshot(); }
   async exportAll() { return this.snapshot(true); }

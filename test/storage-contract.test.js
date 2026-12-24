@@ -35,7 +35,7 @@ async function characterizeStore(open) {
   const record = await store.addRecord(fields, fence);
   expect(record).toEqual({ ...fields, id: record.id });
   expect(typeof record.id).toBe('string');
-  const importFields = { title: 'Buku Impor', author: 'Tim', kind: 'book', copies: 1, documentUrl: 'https://example.org/impor.pdf' };
+  const importFields = { title: 'Buku Impor', author: 'Tim', kind: 'book', copies: 3, documentUrl: 'https://example.org/impor.pdf' };
   expect(await store.importRecords([{ ...fields, _row: 2 }, { ...importFields, _row: 3 }], fence))
     .toEqual({ inserted: 1, skipped: [{ row: 2, reason: 'duplikat ISBN atau judul/pengarang' }] });
 
@@ -66,7 +66,7 @@ async function characterizeStore(open) {
     admins: [{ id: backup.admins[0]?.id, username: 'admin', passwordHash }] });
   expect(typeof backup.admins[0].id).toBe('string');
 
-  const restored = { ...backup, records, config: { ...backup.config, libraryName: 'Perpustakaan Pulih' } };
+  const restored = { ...backup, records: records.filter(r => r.title !== demo.title), config: { ...backup.config, libraryName: 'Perpustakaan Pulih' } };
   expect((await store.getConfigSnapshot()).gen).toBe(gen);
   await store.importAll(restored, gen);
   const current = await store.getConfigSnapshot();
@@ -141,8 +141,8 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${sqlTestName} (TEST_M
         return store;
       });
     } finally {
-      try { await Promise.all(stores.map(store => store.pool?.end())); }
-      finally { await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config'); }
+      try { await Promise.allSettled(stores.map(store => store.pool?.end())); }
+      finally { await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config, schema_migrations').catch(() => {}); }
     }
-  } finally { await conn.end(); }
+  } finally { await conn.end().catch(() => {}); }
 }, 15000);

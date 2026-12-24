@@ -577,7 +577,7 @@ test('legacy file data loads without dropping records or creating fixture member
   expect(await new FileStore(store.dir).exportAll()).toEqual({ ...legacy, members: [], loans: [] });
 }));
 
-const sqlTestUrl = process.env.CIRCULATION_TEST_MYSQL_URL;
+const sqlTestUrl = process.env.CIRCULATION_TEST_MYSQL_URL || process.env.TEST_MARIADB_URL;
 // Opt-in: a disposable empty DB is mandatory; the test never drops existing tables.
 async function withSql(fn) {
   const stores = [];
@@ -589,10 +589,10 @@ async function withSql(fn) {
     expect(tables, 'use a dedicated empty DB').toEqual([]);
     try { await fn(open(), open); }
     finally {
-      await Promise.all(stores.map(store => store.pool?.end()));
-      await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config');
+      await Promise.allSettled(stores.map(store => store.pool?.end()));
+      await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config, schema_migrations').catch(() => {});
     }
-  } finally { await conn.end(); }
+  } finally { await conn.end().catch(() => {}); }
 }
 test.skipIf(!sqlTestUrl)('MySQL-compatible store: desk, concurrent checkout, and restore across pools', async () => {
   await withSql(async (store, open) => {

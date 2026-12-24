@@ -6,7 +6,7 @@
 
 ## Context
 
-Small libraries need a database that runs without a separate server; Hostinger deployments may need a managed database because their app directory is not durable. Both should run the same application and circulation rules. Today, `FileStore` persists JSON, and `MySqlStore` uses real `mysql2` connections. There is no SQLite adapter or backend picker yet. The current SQL schema uses an application-maintained `active_copy` and does not define the loan foreign keys below. This ADR records the target; PR1 does not change production storage or installation behavior.
+Small libraries need a database that runs without a separate server; Hostinger deployments may need a managed database because their app directory is not durable. Both should run the same application and circulation rules. Today, `FileStore` persists JSON, and `MySqlStore` uses real `mysql2` connections. There is no SQLite adapter or backend picker yet. PR1 recorded this target without changing production storage; PR2 hardens the MariaDB adapter to it: hand-written migration v1 recorded in `schema_migrations` with a checksum that refuses startup on mismatch, generated persistent `active_copy`, loan foreign keys `ON DELETE RESTRICT`, a five-connection pool, row locks in a consistent order, and bounded whole-transaction retry on deadlock or lock-wait timeout. Every migration statement is idempotent (MariaDB DDL implicit-commits), so a crash mid-migration or a pre-PR2 database upgrades by rerunning from the top under a named lock; the version row is written last.
 
 ## Decision
 
@@ -54,7 +54,7 @@ Checkout and checkin are each a single atomic port operation: validate the confi
 Use one storage contract suite against both real databases in CI, with MariaDB pinned to `10.11`. CI must fail on connection or setup errors, not skip. Add engine-specific tests for constraints, migration failure/retry, and concurrent writes without mocking the database. PR1 starts with shared characterization against FileStore and MariaDB; SQLite joins the suite when implemented.
 
 1. Record this decision, extract the current contract, and add MariaDB CI and characterization (this PR).
-2. Harden the MariaDB adapter, schema/migrations, and transaction and concurrency tests.
+2. Harden the MariaDB adapter, schema/migrations, and transaction and concurrency tests (PR2: migration v1 + checksum, generated `active_copy`, FKs, pool cap, deadlock retry, MariaDB-specific constraint tests, circulation SQL suite wired into CI).
 3. Implement the SQLite adapter and migrations and run the same contract suite against it in CI.
 4. Add first-run backend selection and durable installation metadata with fail-closed startup.
 5. Add versioned export/import and a maintenance-mode migration path with verification and rollback.
