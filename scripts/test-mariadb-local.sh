@@ -6,6 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BIN="${MARIADB_HOME:+$MARIADB_HOME/bin/}"
+# Resolve relative MARIADB_HOME now: server later execs from inside datadir.
+case "$BIN" in ""|/*) ;; *) BIN="$PWD/$BIN" ;; esac
 MARIADBD="${BIN}mariadbd"; command -v "$MARIADBD" >/dev/null || MARIADBD="${BIN}mysqld"
 INSTALL_DB="${BIN}mariadb-install-db"; command -v "$INSTALL_DB" >/dev/null || INSTALL_DB="${BIN}mysql_install_db"
 CLIENT="${BIN}mariadb"; command -v "$CLIENT" >/dev/null || CLIENT="${BIN}mysql"
@@ -33,14 +35,18 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"$INSTALL_DB" --datadir="$DATADIR" --auth-root-authentication-method=normal --skip-test-db >/dev/null
-(cd "$DATADIR" && exec "$MARIADBD" --datadir="$DATADIR" --socket=mysql.sock --port="$PORT" \
+"$INSTALL_DB" --no-defaults --datadir="$DATADIR" --auth-root-authentication-method=normal --skip-test-db >/dev/null
+(cd "$DATADIR" && exec "$MARIADBD" --no-defaults --datadir="$DATADIR" --socket=mysql.sock --port="$PORT" \
   --bind-address=127.0.0.1 --pid-file="$DATADIR/mysql.pid" --skip-grant-tables=0) &
 PID=$!
 for _ in $(seq 1 50); do [ -S "$SOCK" ] && break; sleep 0.2; done
 "$CLIENT" --socket="$SOCK" -uroot -e \
   "CREATE DATABASE perpusku_test; CREATE USER 'perpusku_test'@'127.0.0.1' IDENTIFIED BY 'perpusku_test';
    GRANT ALL ON perpusku_test.* TO 'perpusku_test'@'127.0.0.1'; FLUSH PRIVILEGES;"
+# Bind TCP target to this instance: fail closed if port answers from another
+# server (e.g. inherited skip-networking would leave TCP to a stale instance).
+TCP_DATADIR="$(MYSQL_PWD=perpusku_test "$CLIENT" -h127.0.0.1 -P"$PORT" -uperpusku_test -N -e 'SELECT @@datadir')"
+[ "${TCP_DATADIR%/}" = "$DATADIR" ] || { echo "TCP port $PORT datadir '$TCP_DATADIR' != '$DATADIR'; refusing"; exit 1; }
 export TEST_MARIADB_URL="mysql://perpusku_test:perpusku_test@127.0.0.1:$PORT/perpusku_test?connectTimeout=5000"
 bun scripts/check-mariadb.js
 bun test "$@"
