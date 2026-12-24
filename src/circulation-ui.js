@@ -66,6 +66,11 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         const box = document.getElementById('camera-box'), video = document.getElementById('camera-video');
         const status = document.getElementById('camera-status'), stopBtn = document.getElementById('camera-stop');
         let stream = null, timer = null, done = false, generation = 0;
+        // Single-line input strips CR/LF on assignment, so a multiline QR
+        // could silently become a different member/copy code. Reject any
+        // control character (and overlength) instead of submitting a
+        // mutated value.
+        const scanValueOk = (value, limit) => value.length <= limit && !/[\\u0000-\\u001f\\u007f]/.test(value);
         const checksumOk = (format, value) => {
           if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\\d+$/.test(value)) return true;
           const digits = [...value].map(Number), check = digits.pop();
@@ -117,10 +122,10 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
                 const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
                   : code.format === 'ean_13' && /^97[89]/.test(code.rawValue.trim()) ? 1 : 2;
                 const hit = found
-                  .filter(code => { const v = code.rawValue?.trim(); return v && v.length <= limit && checksumOk(code.format, v); })
+                  .filter(code => { const v = code.rawValue?.trim(); return v && scanValueOk(v, limit) && checksumOk(code.format, v); })
                   .sort((a, b) => rank(a) - rank(b))[0];
                 if (!hit) {
-                  if (found.some(code => (code.rawValue?.trim().length || 0) > limit)) status.textContent = 'Kode terdeteksi terlalu panjang, tidak dipakai. Pakai pemindai USB atau ketik kode.';
+                  if (found.some(code => { const v = code.rawValue?.trim(); return v && !scanValueOk(v, limit); })) status.textContent = 'Kode terdeteksi tidak valid atau terlalu panjang, tidak dipakai. Pakai pemindai USB atau ketik kode.';
                   return;
                 }
                 done = true;
