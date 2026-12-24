@@ -15,7 +15,9 @@ done
 
 mkdir -p .tmp
 DATADIR="$(mktemp -d "$PWD/.tmp/pk-maria.XXXXXX")"
-SOCK="$DATADIR/mysql.sock"
+# Socket path must stay under sun_path limit (107B): server binds relative
+# name from inside datadir, client/wait use short repo-relative path.
+SOCK=".tmp/$(basename "$DATADIR")/mysql.sock"
 PORT="${PK_MARIA_PORT:-13306}"
 PID=""
 CLEANED=0
@@ -32,8 +34,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 "$INSTALL_DB" --datadir="$DATADIR" --auth-root-authentication-method=normal --skip-test-db >/dev/null
-"$MARIADBD" --datadir="$DATADIR" --socket="$SOCK" --port="$PORT" --bind-address=127.0.0.1 \
-  --pid-file="$DATADIR/mysql.pid" --skip-grant-tables=0 &
+(cd "$DATADIR" && exec "$MARIADBD" --datadir="$DATADIR" --socket=mysql.sock --port="$PORT" \
+  --bind-address=127.0.0.1 --pid-file="$DATADIR/mysql.pid" --skip-grant-tables=0) &
 PID=$!
 for _ in $(seq 1 50); do [ -S "$SOCK" ] && break; sleep 0.2; done
 "$CLIENT" --socket="$SOCK" -uroot -e \
