@@ -5,23 +5,29 @@
 
 ## Context
 
-[Arena B (ADR-0008)](0008-arena-b-ui.md) is the visual baseline. Other library communities want different looks and navigation arrangements without maintaining different products or compromising the public/staff boundary. Library profiles remain presets, not themes ([ADR-0002](0002-library-profiles-as-presets.md)).
+Rizky chose the first PustakaKu design as the default and the first Arena design as the alternative. They offer distinct layouts without requiring separate applications. The later Arena B design ([ADR-0008](0008-arena-b-ui.md)) is historical and is not selectable. Library profiles remain presets, not themes ([ADR-0002](0002-library-profiles-as-presets.md)).
 
 ## Decision
 
-Use one server-side rendering path with shared components, semantic CSS tokens, theme-specific CSS overrides, and a closed set of layout variants. `src/themes/index.js` is a static allowlist of code-owned entries: stable ID, display name, description, layout variant, browser chrome color, tokens and overrides. Only **Rindang** (`rindang`, `topbar`) is registered today. **Lontar** (classic sidebar), **Teduh** (compact catalog) and **Senja** (editorial) are planned names, not available themes.
+`src/themes/index.js` is a closed, code-owned registry with exactly two themes:
 
-- Read the optional `config.theme` ID per installation from the existing config object, not from the library profile, account, URL or browser storage. Missing, empty, unknown or non-string values resolve to Rindang without rewriting config. Old backups without `theme` keep working. The installer uses the default; login, public and staff views use the installation setting. PR1 does not add a picker, config write path or migration. A future settings write must reject unregistered IDs and resetting the library profile must not change the theme.
-- Resolve before rendering. Only registered metadata may set `data-theme` or `meta[name=theme-color]`, and only trusted module CSS goes into the inline stylesheet. Compose base → theme tokens → shared components → shared and selected layout → responsive → active theme overrides → print/accessibility. Do not send other themes' CSS or introduce external assets; budget at most 25 KB of uncompressed inline CSS per page.
-- Keep browser dark mode independent: the existing browser-local `pk-theme` light/dark preference drives `data-color-mode`. Use a complete light token set and dark overrides for screen; printing uses the light palette regardless of browser preference.
-- Themes change presentation only. Do not change routes, auth/session/CSRF, store/schema/backup contracts, profile or circulation behavior, permissions, or the data exposed to the public. Layout variants may rearrange the existing controls; they cannot select data or bypass escaping. Do not accept CSS/HTML/template overrides from config or backups.
+- **Lontar** (`lontar`, default), inspired by the original UI at `fd5ddea`: desktop sidebar, warm brown and cream palette, serif headings, left-bordered book rows. Its landing page puts the bookshelf hero and classic search first, featured collection second, and a double-bordered statistics strip before visit information.
+- **Arunika** (`arunika`), inspired by Arena round 1 A, with `357b0f3` as a reference: desktop topbar, modern sans-serif type, floating books in a dark split hero, pill search, overlapping statistics and a rounded book grid. Both layouts collapse to a mobile hamburger while keeping staff sign-out visible.
+
+The installer writes `config.theme = 'lontar'`. The staff-only **Pengaturan → Tema Tampilan** form (`POST /pengaturan/tema`) accepts exactly one registered ID and updates only `config.theme`. Missing, obsolete (including Rindang), or malformed IDs resolve to Lontar without rewriting config. Old installs and backups need no migration. Theme selection is independent of the existing browser-local `pk-theme` light/dark preference.
+
+Each theme has its own landing partial. Catalog data, filters and ordering, statistic calculations, access rules, routes and primitives (forms, book cards, navigation) are shared. Only registered metadata reaches `data-theme` and `theme-color`; no template, class name or CSS is read from config. Inline CSS contains only the active token/layout/override bundle and shared styles (at most 25 KB); there are no external theme assets. Print always uses the light palette.
+
+## Staff sign-out
+
+Staff headers include a POST-only sign-out form. A valid `POST /logout` rotates a random installation-wide `config.sessionEpoch` in the existing config transaction, expires the session cookie and redirects to `/login?keluar=1`. **This signs out every device**, not just the current browser. GET does not mutate state; missing or stale cookies do not rotate the epoch. Existing installs retain legacy cookies until their first rotation. The generation fence makes concurrent logout requests revalidate their sessions before retrying. The epoch is internal, omitted from backups, and never rolled back by restore; a restore that changes the installation signing secret also rotates the epoch. No schema, storage port or backup payload migration is required.
 
 ## Alternatives rejected
 
-- **Tokens only:** suitable for palette and typography, insufficient for substantive layout and component differences.
-- **Full stylesheet per theme:** duplicates shared rules and increases responsive/accessibility drift.
-- **Per-theme templates or app forks:** duplicate features and risk divergence of forms, escaping, auth and public data exposure.
+- Palette-only switching cannot express distinct compositions, navigation, and catalogue treatments.
+- Full per-theme applications would duplicate access checks, data handling and routes. Full stylesheet copies would make accessibility and responsive behavior harder to maintain.
+- Clearing only the browser cookie would leave a saved session valid. Per-device revocation would require server-side session records, beyond this change.
 
-## Verification and follow-up
+## Verification
 
-Check unique IDs, required tokens, registered layouts, light/dark CSS, absence of external assets and unknown-ID fallback. Render public and staff fixtures for each registered theme; cover old config/backup, escaping, no public member identities/copy codes/loans, staff auth, actual stock totals and demo exclusion. Keep circulation and storage regression tests green. Compare Rindang against PR23 at desktop and mobile; for new themes verify 1440/768/375 px in light/dark and print contrast. Lontar and a sidebar variant are the next PR; the picker is a separate slice.
+Contract tests cover exactly two themes, CSS size and isolation, fallbacks, landing markers and order, catalog filters/sort/availability, real stats and demo exclusion, and staff/public separation. Exercise settings persistence and sign-out (including old cookie reuse) in both themes and check desktop/mobile landing, login and dashboard against the layout references.

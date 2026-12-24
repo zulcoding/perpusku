@@ -1,0 +1,51 @@
+import { bookGrid, publicItems, searchBox, yearOrder } from './catalog-ui.js';
+import { resolveTheme } from './themes/index.js';
+import { esc, icon, publicFooter, publicHeader, shell, siteFrame, statCards } from './ui.js';
+
+const search = () => `<form class="hero-search" method="get" action="/katalog">${searchBox('', 'Cari judul atau pengarang…')}<button class="primary">Cari Katalog ${icon('arrow')}</button></form>`;
+const books = featured => featured.length ? bookGrid(featured) : '<p class="card empty-state">Belum ada koleksi untuk ditampilkan.</p>';
+const visitFallback = '<p class="text2">Informasi kunjungan belum tersedia.</p>';
+
+const shelf = `<svg viewBox="0 0 480 144" aria-hidden="true" focusable="false">
+  <rect x="3" y="131" width="474" height="12" rx="2" fill="#382518"/><path d="M3 132h474" stroke="#b58c62" stroke-width="2"/>
+  <rect x="15" y="34" width="43" height="96" rx="3" fill="#9b7754"/><rect x="63" y="5" width="46" height="125" rx="4" fill="#e8c87a"/><rect x="114" y="44" width="44" height="86" rx="3" fill="#aaa29b"/><rect x="163" y="17" width="43" height="113" rx="4" fill="#ab542e"/><rect x="211" y="39" width="42" height="91" rx="4" fill="#714c37"/>
+  <path d="M20 37v91m48-119v119m51-81v81m49-107v107m48-85v85" fill="none" stroke="#fff8e3" stroke-opacity=".36" stroke-width="4"/>
+  <path d="M28 51h19m-19 63h19m48-93H75m0 7h20m-20 84h20m33-55h16m-16 57h16m30-82h21m-21 7h21m-21 78h21m26-65h16m-16 63h16" fill="none" stroke="#372719" stroke-opacity=".58" stroke-width="2"/>
+</svg>`;
+
+const floatingBooks = `<svg viewBox="0 0 320 205" aria-hidden="true" focusable="false">
+  <ellipse cx="164" cy="183" rx="132" ry="12" fill="#100b08" opacity=".38"/><path d="M24 66h14m-7-7v14m239-43h14m-7-7v14m22 70h10m-5-5v10" stroke="#e8c87a" stroke-width="2" stroke-linecap="round"/>
+  <g transform="translate(43 47) rotate(-10 27 62)"><rect x="5" y="4" width="54" height="127" rx="9" fill="#1d1511"/><rect width="54" height="125" rx="9" fill="#967452"/><path d="M8 11v104" stroke="#b6916c" stroke-width="5"/><path d="M19 23h24m-24 79h24" stroke="#ecd3a8" stroke-width="2"/></g>
+  <g transform="translate(99 15) rotate(6 30 73)"><rect x="5" y="4" width="59" height="149" rx="10" fill="#221b16"/><rect width="59" height="146" rx="10" fill="#e8c87a"/><path d="M9 11v123" stroke="#f9e2a8" stroke-width="6"/><path d="M20 30h26m-26 8h20m-20 81h26" stroke="#715534" stroke-width="2"/></g>
+  <g transform="translate(163 65) rotate(-8 27 51)"><rect x="5" y="4" width="54" height="107" rx="10" fill="#1d1511"/><rect width="54" height="104" rx="10" fill="#ada49a"/><path d="M8 11v82" stroke="#ddd4c7" stroke-width="5"/><path d="M19 23h23m-23 60h23" stroke="#5a4b40" stroke-width="2"/></g>
+  <g transform="translate(225 32) rotate(12 29 69)"><rect x="5" y="4" width="56" height="142" rx="10" fill="#221813"/><rect width="56" height="138" rx="10" fill="#a95836"/><path d="M9 11v115" stroke="#cf8662" stroke-width="5"/><path d="M20 26h24m-24 8h19m-19 85h24" stroke="#f2c9a2" stroke-width="2"/></g>
+</svg>`;
+
+function lontarLanding({ title, profileLabel, featured, stats, facts }) {
+  return `<main class="wrap content" id="content" data-landing="lontar">
+    <section class="lontar-hero"><p class="eyebrow">Perpustakaan · ${esc(profileLabel)}</p><h1>${esc(title)}</h1><p class="hero-lead">Temukan bacaan baru. Telusuri koleksi dan cek ketersediaan buku sebelum berkunjung.</p><div class="shelf-art">${shelf}</div>${search()}</section>
+    <section class="lontar-featured" aria-labelledby="featured-title"><p class="eyebrow">Jelajahi bacaan</p><div class="section-head"><h2 id="featured-title">Koleksi Pilihan</h2><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>${books(featured)}</section>
+    <section class="stats-strip" aria-label="Statistik perpustakaan">${statCards(stats)}</section>
+    <section class="lontar-visit" aria-labelledby="visit-title"><p class="eyebrow">Informasi Pengunjung</p><div class="section-head"><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div>${facts.length ? `<div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><h3>${icon(symbol)} ${label}</h3><p>${esc(value)}</p></article>`).join('')}</div>` : visitFallback}</section>
+  </main>`;
+}
+
+function arunikaLanding({ title, profileLabel, featured, stats, facts }) {
+  return `<main class="wrap content" id="content" data-landing="arunika">
+    <section class="arunika-hero"><div class="arunika-intro"><p class="eyebrow">Perpustakaan · ${esc(profileLabel)}</p><h1>${esc(title)}</h1><p class="hero-lead">Temukan bacaan baru. Telusuri koleksi dan cek ketersediaan buku sebelum berkunjung.</p>${search()}</div><div class="floating-books">${floatingBooks}</div></section>
+    <section class="overlap-stats" aria-label="Statistik perpustakaan">${statCards(stats)}</section>
+    <section class="arunika-featured" aria-labelledby="featured-title"><div class="section-head"><div><p class="eyebrow">Jelajahi bacaan</p><h2 id="featured-title">Koleksi Pilihan</h2></div><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>${books(featured)}</section>
+    <section class="arunika-visit" aria-labelledby="visit-title"><div class="section-head"><div><p class="eyebrow">Informasi Pengunjung</p><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div></div>${facts.length ? `<div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><span class="stat-icon">${icon(symbol)}</span><h3>${label}</h3><p>${esc(value)}</p></article>`).join('')}</div>` : visitFallback}</section>
+  </main>`;
+}
+
+const landings = new Map([['lontar', lontarLanding], ['arunika', arunikaLanding]]);
+
+export function landingPage(cfg, profileLabel, items, memberCount) {
+  items = publicItems(items);
+  const stats = [['book', items.length, 'Total Judul'], ['library', items.reduce((n, item) => n + item.copies, 0), 'Total Eksemplar'], ['users', memberCount, 'Anggota'], ['check', items.reduce((n, item) => n + item.available, 0), 'Eksemplar Tersedia']];
+  const featured = [...items].sort((a, b) => yearOrder(a.record, b.record)).slice(0, 6);
+  const facts = [['Jam layanan', cfg.hours, 'clock'], ['Alamat', cfg.address, 'pin'], ['Telepon', cfg.phone, 'phone'], ['Email', cfg.email, 'mail']].filter(([, value]) => value);
+  const landing = landings.get(resolveTheme(cfg.theme).id)({ title: cfg.libraryName, profileLabel, featured, stats, facts });
+  return shell(cfg.libraryName, siteFrame(publicHeader(cfg, '/'), `${landing}${publicFooter(cfg)}`), cfg.theme);
+}

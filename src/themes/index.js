@@ -1,7 +1,8 @@
-import { rindang } from './rindang.js';
+import { arunika } from './arunika.js';
+import { lontar } from './lontar.js';
 
-export const DEFAULT_THEME = rindang;
-export const THEMES = Object.freeze([rindang]);
+export const DEFAULT_THEME = lontar;
+export const THEMES = Object.freeze([lontar, arunika]);
 
 // Installation config (including restored backups) is data, never a CSS/HTML source.
 export function resolveTheme(id) {

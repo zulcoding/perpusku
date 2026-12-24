@@ -55,12 +55,20 @@ test('MySqlStore locks config before profile checks and persists the stale-write
   await expect(editor.updateConfigFields({ libraryName: 'Jangan Timpa' }, snapshot.gen, 'school')).rejects.toMatchObject({ code: 'STALE' });
   expect(events.splice(0)).toEqual(rejectedTransaction);
   const current = await editor.getConfigSnapshot();
-  expect(current).toEqual({ config: { ...backup.config, circulationRevision: expect.any(String) }, gen: 1 });
+  expect(current).toEqual({ config: { ...backup.config, circulationRevision: expect.any(String), sessionEpoch: expect.any(String) }, gen: 1 });
   expect(circulationRevision(current.config)).not.toBe(circulationRevision(snapshot.config));
 
   await editor.updateConfigFields({ address: 'Alamat Baru' }, current.gen, 'school');
   expect(events.splice(0)).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'commit', 'release']);
   await editor.updateConfigFields({ profile: 'small' }, current.gen, 'school');
   expect(events).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'write generation', 'commit', 'release']);
-  expect(await restorer.getConfigSnapshot()).toEqual({ config: { ...current.config, address: 'Alamat Baru', profile: 'small' }, gen: 2 });
+  const afterProfile = { ...current.config, address: 'Alamat Baru', profile: 'small' };
+  expect(await restorer.getConfigSnapshot()).toEqual({ config: afterProfile, gen: 2 });
+  events.length = 0;
+  await editor.updateConfigFields({ sessionEpoch: 'revoked' }, 2, 'small');
+  expect(events.splice(0)).toEqual(['begin', 'lock main', 'lock generation', 'write main', 'write generation', 'commit', 'release']);
+  await expect(restorer.updateConfigFields({ sessionEpoch: 'stale' }, 2, 'small')).rejects.toMatchObject({ code: 'STALE' });
+  expect(events.splice(0)).toEqual(rejectedTransaction);
+  await restorer.importAll({ ...backup, config: { ...backup.config, profile: 'small', sessionEpoch: 'from-backup' } }, 3);
+  expect(await editor.getConfigSnapshot()).toEqual({ config: { ...backup.config, profile: 'small', circulationRevision: expect.any(String), sessionEpoch: 'revoked' }, gen: 4 });
 });

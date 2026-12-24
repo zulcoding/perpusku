@@ -1,0 +1,158 @@
+import { expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHmac, randomUUID } from 'node:crypto';
+import { createApp } from '../src/app.js';
+import { INSTALL_DEMO } from '../src/demo-record.js';
+import { FileStore, hashPw } from '../src/store.js';
+
+const credentials = { username: 'admin', password: 'test-password' };
+const post = (fields, cookie, headers) => ({ method: 'POST', body: new URLSearchParams(fields), headers: { ...(cookie && { cookie }), ...headers } });
+const auth = cookie => ({ headers: { cookie } });
+const json = (body, cookie) => ({ method: 'POST', body: JSON.stringify(body), headers: { cookie, 'content-type': 'application/json' } });
+const book = (title, year, classification, copies) => ({ id: randomUUID(), title, author: 'Tim Perpustakaan', kind: 'book', year, classification, copies });
+
+async function fixture(fn, legacy = false) {
+  const dir = await mkdtemp(join(tmpdir(), 'pk-theme-settings-'));
+  const store = new FileStore(dir);
+  const app = createApp(store, {});
+  try {
+    if (legacy) await store.install({ installed: true, libraryName: 'Pustaka Uji', profile: 'school', appSecret: randomUUID() }, credentials.username, hashPw(credentials.password), INSTALL_DEMO);
+    else expect((await app.request('/install', post({ ...credentials, password2: credentials.password, profile: 'school', libraryName: 'Pustaka Uji' }))).status).toBe(302);
+    await fn({ app, store, reopen: () => createApp(new FileStore(dir), {}) });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+async function login(app) {
+  const response = await app.request('/login', post(credentials));
+  expect(response.status).toBe(302);
+  return response.headers.get('set-cookie').split(';')[0];
+}
+
+test('settings picker switches presentation both ways without changing data or catalog behavior', () => fixture(async ({ app, store, reopen }) => {
+  const data = await store.exportAll();
+  const old = book('Alfa Membaca', 2017, 'Fiksi', 2);
+  const newer = book('Zebra Membaca', 2025, 'Fiksi', 1);
+  const borrowed = book('Beta Membaca', 2026, 'Fiksi', 1);
+  const other = book('Gamma Membaca', 2024, 'Sains', 1);
+  data.records.push(old, newer, borrowed, other);
+  const memberId = randomUUID();
+  data.members.push({ id: memberId, name: 'Pengguna Privat', code: 'AG-001', createdAt: '2025-08-01T00:00:00.000Z' });
+  data.loans.push({ id: randomUUID(), memberId, recordId: borrowed.id, copyNumber: 1, loanedAt: '2025-10-01T00:00:00.000Z', dueAt: '2025-10-15T00:00:00.000Z', returnedAt: null });
+  await store.importAll(data);
+  const cookie = await login(app);
+  const catalogURL = '/katalog?q=Membaca&kind=book&kategori=Fiksi&sort=terbaru&tersedia=1';
+  const get = async (path, theme, options, target = app) => {
+    const response = await target.request(path, options);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain(`data-theme="${theme}"`);
+    return html;
+  };
+  const readCatalog = async theme => {
+    const html = await get(catalogURL, theme);
+    expect(html).toContain('2 dari 4 judul');
+    expect([...html.matchAll(/<div class="book-title"><h3>([^<]+)<\/h3>/g)].map(match => match[1])).toEqual([newer.title, old.title]);
+    return html.match(/<main [\s\S]+?<\/main>/)[0];
+  };
+  const readLanding = async theme => {
+    const html = await get('/', theme);
+    expect(html).toContain(`data-landing="${theme}"`);
+    expect(html).not.toContain('Pengguna Privat');
+    expect(html).not.toContain(INSTALL_DEMO.title);
+    const stats = [...html.matchAll(/<div class="num">(\d+)<\/div><div class="lbl">([^<]+)<\/div>/g)].map(([, n, label]) => [label, n]);
+    expect(Object.fromEntries(stats)).toEqual({ 'Total Judul': '4', 'Total Eksemplar': '5', Anggota: '1', 'Eksemplar Tersedia': '4' });
+  };
+  await readLanding('lontar');
+  const originalCatalog = await readCatalog('lontar');
+  const initial = await app.request('/pengaturan/tema', post({ theme: 'arunika' }));
+  expect(initial.headers.get('location')).toBe('/login');
+  for (const params of [{}, { theme: 'Lontar' }, { theme: 'rindang' }, { theme: 'teduh' }, { theme: 'senja' }, { theme: '__proto__' }, [['theme', 'lontar'], ['theme', 'arunika']]]) {
+    expect((await app.request('/pengaturan/tema', post(params, cookie))).status).toBe(400);
+  }
+  expect((await app.request('/pengaturan/tema', post({ theme: 'arunika' }, cookie, { 'sec-fetch-site': 'same-site' }))).status).toBe(403);
+  expect((await app.request('/pengaturan/tema?theme=arunika', auth(cookie))).status).toBe(404);
+  expect(await store.exportAll()).toEqual(data);
+
+  for (const theme of ['arunika', 'lontar']) {
+    const save = await app.request('/pengaturan/tema', post({ theme, libraryName: 'Tidak boleh berubah', profile: 'pemda' }, cookie, { 'sec-fetch-site': 'same-origin' }));
+    expect(save.status).toBe(302);
+    expect(save.headers.get('location')).toBe('/pengaturan');
+    const settings = await get('/pengaturan', theme, auth(cookie), reopen());
+    expect(settings).toContain(`name="theme" value="${theme}" checked`);
+    expect([...settings.matchAll(/name="theme" value="([^"]+)"/g)].map(match => match[1])).toEqual(['lontar', 'arunika']);
+    expect(await store.exportAll()).toEqual({ ...data, config: { ...data.config, theme } });
+    expect(await readCatalog(theme)).toBe(originalCatalog);
+    await readLanding(theme);
+    expect(await get('/login', theme)).toContain('<h2>Masuk Petugas</h2>');
+    expect(await get('/', theme, auth(cookie))).toContain('<h1>Ringkasan</h1>');
+  }
+}));
+
+for (const theme of ['lontar', 'arunika']) {
+  test(`${theme}: POST logout expires cookie and invalidates all sessions across restart and backup restore`, () => fixture(async ({ app, store, reopen }) => {
+    if (theme === 'arunika') await store.updateConfigFields({ theme });
+    const cookie = await login(app);
+    const otherDevice = await login(app);
+    const backup = (await (await app.request('/api/backup', auth(cookie))).json()).data;
+    const before = await store.getConfigSnapshot();
+    expect(backup.config).not.toHaveProperty('sessionEpoch');
+    const requestLogout = (session, headers) => app.request('/logout', post({}, session, headers));
+    const get = await app.request('/logout', auth(cookie));
+    expect(get.status).toBe(405);
+    expect(get.headers.get('allow')).toBe('POST');
+    expect(get.headers.get('set-cookie')).toBeNull();
+    expect((await requestLogout(cookie, { origin: 'https://example.invalid' })).status).toBe(403);
+    expect((await requestLogout(cookie, { 'sec-fetch-site': 'same-site' })).status).toBe(403);
+    expect((await requestLogout()).status).toBe(303);
+    expect(await store.getConfigSnapshot()).toEqual(before);
+
+    const staff = await (await app.request('/sirkulasi', auth(cookie))).text();
+    expect(staff).toContain(`data-theme="${theme}"`);
+    expect(staff).toMatch(/<form[^>]+method="post" action="\/logout">[^]*?Keluar<\/button><\/form>/);
+    const loggedOut = await Promise.all([requestLogout(cookie), requestLogout(otherDevice)]);
+    for (const response of loggedOut) {
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe('/login?keluar=1');
+      expect(response.headers.get('set-cookie')).toMatch(/^session=;.*Max-Age=0.*Path=\/.*HttpOnly.*SameSite=Lax/i);
+    }
+    const after = await store.getConfigSnapshot();
+    expect(after.config.sessionEpoch).not.toBe(before.config.sessionEpoch);
+    expect(after.gen).toBe(before.gen + 1);
+    expect(await store.exportAll()).toEqual(backup);
+    const restarted = reopen();
+    for (const oldCookie of [cookie, otherDevice]) {
+      const response = await restarted.request('/sirkulasi', auth(oldCookie));
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe('/login');
+      expect((await restarted.request('/api/records', auth(oldCookie))).status).toBe(401);
+      expect((await restarted.request('/pengaturan/tema', post({ theme }, oldCookie))).headers.get('location')).toBe('/login');
+    }
+    expect((await requestLogout(cookie)).status).toBe(303);
+    expect(await store.getConfigSnapshot()).toEqual(after);
+    const page = await (await app.request('/login?keluar=1')).text();
+    expect(page).toContain(`data-theme="${theme}"`);
+    expect(page).toContain('Anda sudah keluar.');
+    expect(page).not.toContain('action="/logout"');
+    const fresh = await login(app);
+    expect(fresh).not.toBe(cookie);
+    expect((await app.request('/sirkulasi', auth(fresh))).status).toBe(200);
+    const data = { ...backup, config: { ...backup.config, sessionEpoch: before.config.sessionEpoch } };
+    expect((await app.request('/api/restore', json(data, fresh))).status).toBe(200);
+    expect((await app.request('/api/records', auth(cookie))).status).toBe(401);
+    expect((await app.request('/api/records', auth(fresh))).status).toBe(200);
+  }));
+}
+
+test('legacy cookie works before first logout, and restoring the legacy backup does not revive it', () => fixture(async ({ app, store }) => {
+  const backup = await store.exportAll();
+  const username = credentials.username;
+  const signature = createHmac('sha256', backup.config.appSecret).update(username).digest('hex');
+  const legacy = `session=${Buffer.from(username).toString('base64url')}.${signature}`;
+  expect((await app.request('/laporan', auth(legacy))).status).toBe(200);
+  expect((await app.request('/logout', post({}, legacy))).status).toBe(303);
+  const fresh = await login(app);
+  expect((await app.request('/api/restore', json(backup, fresh))).status).toBe(200);
+  expect((await app.request('/laporan', auth(legacy))).headers.get('location')).toBe('/login');
+}, true));

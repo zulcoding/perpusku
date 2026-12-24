@@ -21,6 +21,16 @@ function mergeConfig(config, fields, expectedProfile) {
   return { ...config, ...fields };
 }
 
+const fencesConfigWrites = fields => Object.hasOwn(fields, 'profile') || Object.hasOwn(fields, 'sessionEpoch');
+const backupConfig = ({ circulationRevision, sessionEpoch, ...config }) => config;
+function restoredConfig(incoming, current) {
+  // Restore data, not session state. In particular an old backup must never undo a logout.
+  const config = { ...backupConfig(incoming), circulationRevision: randomUUID() };
+  const epoch = incoming.appSecret === current.appSecret ? current.sessionEpoch : randomUUID();
+  if (epoch !== undefined) config.sessionEpoch = epoch;
+  return config;
+}
+
 // Internal revision, backed by the config row and replaced on every restore.
 export const circulationRevision = cfg => cfg.circulationRevision || createHash('sha256').update(cfg.appSecret).digest('hex');
 const checkRevision = (cfg, revision) => {
@@ -72,7 +82,7 @@ export class FileStore {
   async getConfigSnapshot() { await this.load(); return { config: structuredClone(this.data.config), gen: this.generation }; }
   async getConfig() { return (await this.getConfigSnapshot()).config; }
   async updateConfigFields(fields, gen, expectedProfile) {
-    await this.mutate(d => { d.config = mergeConfig(d.config, fields, expectedProfile); }, gen, Object.hasOwn(fields, 'profile'));
+    await this.mutate(d => { d.config = mergeConfig(d.config, fields, expectedProfile); }, gen, fencesConfigWrites(fields));
   }
   async createAdmin(username, passwordHash) { await this.mutate(d => { d.admins = [{ id: randomUUID(), username, passwordHash }]; }); }
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
@@ -107,12 +117,13 @@ export class FileStore {
     checkRevision(d.config, revision);
     const loan = returnLoan(d.loans, id); d.loans[d.loans.findIndex(l => l.id === id)] = loan; return loan;
   }); }
-  async exportAll() { const data = structuredClone(await this.load()); delete data.config.circulationRevision; return data; }
+  async exportAll() { const data = structuredClone(await this.load()); return { ...data, config: backupConfig(data.config) }; }
   async importAll(d, gen) { validateBackup(d); const next = structuredClone({ members: [], loans: [], ...d });
-    next.config.circulationRevision = randomUUID();
     await this.serialize(async () => {
       checkGeneration(gen, this.generation);
-      checkProfile((await this.load()).config, next.config.profile);
+      const { config } = await this.load();
+      checkProfile(config, next.config.profile);
+      next.config = restoredConfig(next.config, config);
       await this.persist(next); this.data = next; this.generation++;
     });
   }
@@ -190,7 +201,7 @@ export class MySqlStore {
     } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
   }); }
   async updateConfigFields(fields, gen, expectedProfile) {
-    await this.writeConfigTransaction(gen, Object.hasOwn(fields, 'profile'), (conn, config) =>
+    await this.writeConfigTransaction(gen, fencesConfigWrites(fields), (conn, config) =>
       writeMysqlConfig(conn, 'main', mergeConfig(config, fields, expectedProfile)));
   }
   async createAdmin(u, h) { const db = await this.db(); await db.query('DELETE FROM admins'); await db.query('INSERT INTO admins VALUES(?,?,?)', [randomUUID(), u, h]); }
@@ -262,8 +273,7 @@ export class MySqlStore {
       const result = { records, members, loans };
       if (includeAdmin) {
         const [admins] = await conn.query('SELECT id,username,password_hash AS passwordHash FROM admins');
-        delete config.circulationRevision;
-        Object.assign(result, { config, admins });
+        Object.assign(result, { config: backupConfig(config), admins });
       } else result.revision = config.installed ? circulationRevision(config) : null;
       await conn.commit(); return result;
     } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
@@ -274,7 +284,7 @@ export class MySqlStore {
     validateBackup(d); const next = structuredClone(d);
     await this.writeConfigTransaction(gen, true, async (conn, config) => {
       checkProfile(config, next.config.profile);
-      await writeMysqlConfig(conn, 'main', { ...next.config, circulationRevision: randomUUID() });
+      await writeMysqlConfig(conn, 'main', restoredConfig(next.config, config));
       await conn.query('DELETE FROM loans'); await conn.query('DELETE FROM members');
       await conn.query('DELETE FROM admins'); await conn.query('DELETE FROM records');
       for (const a of next.admins) await conn.query('INSERT INTO admins VALUES(?,?,?)', [a.id, a.username, a.passwordHash]);

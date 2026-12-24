@@ -1,14 +1,16 @@
 import { Hono } from 'hono';
-import { getCookie } from 'hono/cookie';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { circulationRevision, hashPw, verifyPw, makeStore, PROFILES, validateBackup } from './store.js';
 import { parseImport, normalizeBook, SAMPLE_BOOKS, IMPORT_LIMIT_BYTES, IMPORT_CHUNK_SIZE } from './book-import.js';
 import { LOAN_DAYS } from './circulation.js';
 import { INSTALL_DEMO } from './demo-record.js';
 import { registerCirculationRoutes } from './circulation-routes.js';
-import { addBookPanel, catalogSnapshot, catalogView, landingPage, publicCatalog } from './catalog-ui.js';
+import { addBookPanel, catalogSnapshot, catalogView, publicCatalog } from './catalog-ui.js';
+import { landingPage } from './landing-ui.js';
+import { DEFAULT_THEME, resolveTheme, THEMES } from './themes/index.js';
 import { dashboardView, reportsView } from './staff-ui.js';
-import { esc, icon, initials, publicHeader, shell, staffLayout, themeButton } from './ui.js';
+import { esc, icon, initials, publicHeader, shell, siteFrame, staffLayout, themeButton } from './ui.js';
 
 const PROFILE_LOCKED = 'Jenis perpustakaan terkunci. Gunakan Reset Jenis Perpustakaan di Pengaturan untuk mengubahnya.';
 const STALE_CONFIG = 'Pengaturan telah berubah karena pemulihan atau reset jenis. Muat ulang halaman dan coba lagi.';
@@ -27,17 +29,31 @@ const PROFILE_TAGS = {
 const layout = (cfg, user, active, title, subtitle, content) => staffLayout(cfg, user, active, title, subtitle, content, PROFILE_LABEL[cfg.profile], PROFILE_LOCKED);
 const profileCards = selected => `<div class="profilecards">${PROFILES.map(p => `<label class="profile-option"><input type="radio" name="profile" value="${p}"${p === selected ? ' checked' : ''}><span><strong>${PROFILE_LABEL[p]}</strong><p>${PROFILE_DESC[p]}</p><span class="chips" style="margin-top:9px">${PROFILE_TAGS[p].map(t => `<span class="badge">${t}</span>`).join('')}</span></span></label>`).join('')}</div>`;
 
+const themePicker = cfg => `<form class="card theme-picker" method="post" action="/pengaturan/tema"><fieldset><legend>Tema Tampilan</legend><p class="hint">Tema berlaku untuk seluruh instalasi. Data perpustakaan tidak berubah.</p>${THEMES.map(theme => `<label class="profile-option"><input type="radio" name="theme" value="${theme.id}"${theme === resolveTheme(cfg.theme) ? ' checked' : ''} required><span><strong>${theme.name}</strong><span class="hint theme-description">${theme.description}</span></span></label>`).join('')}</fieldset><button class="primary">Simpan Tema</button></form>`;
+
+// SameSite=Lax alone doesn't reject form posts from sibling subdomains. Prefer
+// browser fetch metadata (also works behind TLS termination) over request URL.
+function isCrossOrigin(c) {
+  const site = c.req.header('sec-fetch-site');
+  if (site === 'cross-site' || site === 'same-site') return true;
+  const origin = c.req.header('origin');
+  return site !== 'same-origin' && !!origin && origin !== new URL(c.req.url).origin;
+}
+const sessionCookie = c => ({ path: '/', httpOnly: true, sameSite: 'Lax', secure: new URL(c.req.url).protocol === 'https:' });
+
 export function createApp(store = makeStore(), env = process.env) {
   const app = new Hono();
   app.onError((e, c) => c.json({ ok: false, error: 'storage error' }, 500));
   const sign = (secret, v) => createHmac('sha256', secret).update(v).digest('hex');
   const matchesSignature = (sig, expect) => typeof sig === 'string' && /^[a-f0-9]{64}$/.test(sig) && timingSafeEqual(Buffer.from(sig), Buffer.from(expect));
+  // Retain legacy sessions on upgrade until the first epoch rotation.
+  const signSession = (cfg, user) => sign(cfg.appSecret, cfg.sessionEpoch === undefined ? user : JSON.stringify(['staff-session', cfg.sessionEpoch, user]));
   function userForConfig(c, cfg) {
     if (!cfg.installed) return null;
     const [enc, sig, extra] = (getCookie(c, 'session') || '').split('.');
     if (!enc || extra !== undefined || !/^[A-Za-z0-9_-]+$/.test(enc)) return null;
     const user = Buffer.from(enc, 'base64url').toString();
-    return matchesSignature(sig, sign(cfg.appSecret, user)) ? user : null;
+    return matchesSignature(sig, signSession(cfg, user)) ? user : null;
   }
   async function sessionUser(c) { return userForConfig(c, await store.getConfig()); }
   async function guard(c) {
@@ -50,7 +66,7 @@ export function createApp(store = makeStore(), env = process.env) {
   app.get('/health', async c => { const cfg = await store.getConfig(); return c.json({ ok: true, installed: !!cfg.installed, runtime: typeof Bun !== 'undefined' ? 'bun' : 'node' }); });
   app.get('/install', async c => {
     const cfg = await store.getConfig();
-    if (cfg.installed) return c.html(shell('Sudah terpasang', `<div class="install-page"><div class="card" style="max-width:520px;text-align:center"><span class="logo-mark" style="margin:auto">${icon('library')}</span><h1>Sudah terpasang</h1><p class="text2">Installer terkunci untuk melindungi data perpustakaan.</p><a class="btn primary" href="/login">Masuk ke PustakaKu ${icon('arrow')}</a></div></div>`), 403);
+    if (cfg.installed) return c.html(shell('Sudah terpasang', `<div class="install-page"><div class="card" style="max-width:520px;text-align:center"><span class="logo-mark" style="margin:auto">${icon('library')}</span><h1>Sudah terpasang</h1><p class="text2">Installer terkunci untuk melindungi data perpustakaan.</p><a class="btn primary" href="/login">Masuk ke PustakaKu ${icon('arrow')}</a></div></div>`, cfg.theme), 403);
     return c.html(shell('Pasang Perpustakaan', `<div class="install-page"><div class="installer">
       <aside class="install-aside"><div><div class="logo"><span class="logo-mark">${icon('library')}</span><span class="brand">PustakaKu<small>Sistem Perpustakaan</small></span></div><h1>Selamat datang di PustakaKu</h1><p>Panduan cepat untuk menyiapkan perpustakaan Anda. Cukup 3 langkah, langsung bisa digunakan untuk peminjaman, katalog, dan laporan.</p><div class="benefits">
       <div class="benefit"><span class="icon-box">${icon('scan')}</span><span><strong>Sirkulasi cepat</strong><small>Pindai barcode, selesai dalam hitungan detik.</small></span></div><div class="benefit"><span class="icon-box">${icon('users')}</span><span><strong>Mudah untuk semua staf</strong><small>Tombol besar, bahasa sederhana, tanpa istilah teknis.</small></span></div><div class="benefit"><span class="icon-box">${icon('report')}</span><span><strong>Laporan otomatis</strong><small>Ringkasan transaksi yang siap dicetak.</small></span></div></div></div></aside>
@@ -70,18 +86,41 @@ export function createApp(store = makeStore(), env = process.env) {
     if (env.BOOTSTRAP_SECRET && f.bootstrap !== env.BOOTSTRAP_SECRET) return c.text('bootstrap secret salah', 403);
     const value = (name, max) => String(f[name] || '').trim().slice(0, max);
     if (!value('libraryName', 160) || !PROFILES.includes(f.profile) || !value('username', 128) || String(f.password || '').length < 8 || f.password !== f.password2) return c.text('input tidak valid', 400);
-    const config = { installed: true, libraryName: value('libraryName', 160), address: value('address', 240), hours: value('hours', 120), phone: value('phone', 60), email: value('email', 160), profile: f.profile, adminName: value('adminName', 120) || value('username', 128), adminRole: value('adminRole', 120) || 'Admin Perpustakaan', adminEmail: value('adminEmail', 160), appSecret: randomBytes(32).toString('hex'), installedAt: new Date().toISOString() };
+    const config = { installed: true, theme: DEFAULT_THEME.id, libraryName: value('libraryName', 160), address: value('address', 240), hours: value('hours', 120), phone: value('phone', 60), email: value('email', 160), profile: f.profile, adminName: value('adminName', 120) || value('username', 128), adminRole: value('adminRole', 120) || 'Admin Perpustakaan', adminEmail: value('adminEmail', 160), appSecret: randomBytes(32).toString('hex'), sessionEpoch: randomUUID(), installedAt: new Date().toISOString() };
     const ok = await store.install(config, value('username', 128), hashPw(String(f.password)), INSTALL_DEMO);
     if (!ok) return c.text('installer locked', 403); return c.redirect('/');
   });
   app.get('/login', async c => {
+    c.header('Cache-Control', 'no-store');
     const cfg = await store.getConfig(); if (!cfg.installed) return c.redirect('/install');
-    return c.html(shell('Masuk Petugas', `${publicHeader(cfg, '/login')}<main class="wrap login-wrap" id="content"><section class="login-art"><span class="logo-mark">${icon('library')}</span><h1>Ruang Petugas</h1><p>Kelola koleksi, anggota, dan peminjaman ${esc(cfg.libraryName)}.</p></section><section class="login-form"><form method="post" action="/login"><h2>Masuk Petugas</h2><p class="text2">Gunakan akun perpustakaan yang sudah terdaftar.</p><div class="field"><label for="login-username">Nama Pengguna</label><input id="login-username" name="username" required autocomplete="username"></div><div class="field"><label for="login-password">Kata Sandi</label><input id="login-password" name="password" type="password" required autocomplete="current-password"></div><button class="primary" style="width:100%">Masuk ${icon('arrow')}</button></form></section></main>`, cfg.theme));
+    return c.html(shell('Masuk Petugas', siteFrame(publicHeader(cfg, '/login'), `<main class="wrap login-wrap" id="content"><section class="login-art"><span class="logo-mark">${icon('library')}</span><h1>Ruang Petugas</h1><p>Kelola koleksi, anggota, dan peminjaman ${esc(cfg.libraryName)}.</p></section><section class="login-form"><form method="post" action="/login"><h2>Masuk Petugas</h2>${c.req.query('keluar') === '1' ? '<p class="notice" role="status">Anda sudah keluar.</p>' : ''}<p class="text2">Gunakan akun perpustakaan yang sudah terdaftar.</p><div class="field"><label for="login-username">Nama Pengguna</label><input id="login-username" name="username" required autocomplete="username"></div><div class="field"><label for="login-password">Kata Sandi</label><input id="login-password" name="password" type="password" required autocomplete="current-password"></div><button class="primary" style="width:100%">Masuk ${icon('arrow')}</button></form></section></main>`), cfg.theme));
   });
   app.post('/login', async c => {
-    const f = await c.req.parseBody(); const admin = await store.findAdmin(String(f.username || ''));
-    if (!admin || !verifyPw(String(f.password || ''), admin.passwordHash)) return c.text('login gagal', 401);
-    const cfg = await store.getConfig(); c.header('Set-Cookie', `session=${encodeURIComponent(Buffer.from(admin.username).toString('base64url') + '.' + sign(cfg.appSecret, admin.username))}; HttpOnly; Path=/; SameSite=Lax`); return c.redirect('/');
+    const f = await c.req.parseBody();
+    const { config, gen } = await store.getConfigSnapshot();
+    const admin = await store.findAdmin(String(f.username || ''));
+    if (!config.installed || !admin || !verifyPw(String(f.password || ''), admin.passwordHash)) return c.text('login gagal', 401);
+    if ((await store.getConfigSnapshot()).gen !== gen) return c.text('Pengaturan sesi berubah. Coba masuk lagi.', 409);
+    setCookie(c, 'session', `${Buffer.from(admin.username).toString('base64url')}.${signSession(config, admin.username)}`, sessionCookie(c));
+    return c.redirect('/');
+  });
+  app.get('/logout', c => c.text('Gunakan POST untuk keluar.', 405, { Allow: 'POST' }));
+  app.post('/logout', async c => {
+    c.header('Cache-Control', 'no-store');
+    if (isCrossOrigin(c)) return c.text('Forbidden', 403);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { config, gen } = await store.getConfigSnapshot();
+      if (userForConfig(c, config)) {
+        try { await store.updateConfigFields({ sessionEpoch: randomUUID() }, gen, config.profile); }
+        catch (e) {
+          if (e.code === 'STALE') continue; // Revalidate; a concurrent logout may already have done it.
+          throw e;
+        }
+      }
+      deleteCookie(c, 'session', sessionCookie(c));
+      return c.redirect('/login?keluar=1', 303);
+    }
+    return c.text('Pengaturan sesi berubah. Coba keluar lagi.', 409);
   });
   app.get('/', async c => {
     c.header('Cache-Control', 'no-store');
@@ -124,7 +163,7 @@ export function createApp(store = makeStore(), env = process.env) {
     <details style="margin-top:18px"><summary>Reset Jenis Perpustakaan</summary><p class="text2">Reset hanya mengubah jenis. Koleksi, anggota, riwayat pinjaman, akun admin, dan pengaturan lainnya tetap tersimpan.</p>
     <form method="post" action="/pengaturan/reset-jenis"><div class="field"><label for="newProfile">Jenis baru</label><select id="newProfile" name="newProfile" required><option value="" selected disabled>Pilih jenis baru</option>${PROFILES.filter(p => p !== g.cfg.profile).map(p => `<option value="${p}">${PROFILE_LABEL[p]}</option>`).join('')}</select></div>
     <div class="field"><label for="resetPassword">Kata sandi admin saat ini</label><input id="resetPassword" name="password" type="password" autocomplete="current-password" required></div><div class="field"><label class="confirm-reset"><input type="checkbox" name="confirm" value="yes" required> Saya mengonfirmasi perubahan jenis perpustakaan.</label></div><button class="primary">Reset Jenis Perpustakaan</button></form></details></div></div>
-    <div><div class="card"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
+    <div>${themePicker(g.cfg)}<div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
   });
   async function saveConfig(c, fields, gen, expectedProfile) {
     try { await store.updateConfigFields(fields, gen, expectedProfile); }
@@ -147,6 +186,14 @@ export function createApp(store = makeStore(), env = process.env) {
     }
     if (!fields.libraryName) return c.text('Nama perpustakaan wajib diisi.', 400);
     return saveConfig(c, fields, g.gen, g.cfg.profile);
+  });
+  app.post('/pengaturan/tema', async c => {
+    if (isCrossOrigin(c)) return c.text('Forbidden', 403);
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const f = await c.req.parseBody({ all: true }).catch(() => null);
+    const theme = THEMES.find(theme => theme.id === f?.theme);
+    if (!theme) return c.text('Tema tidak valid.', 400);
+    return saveConfig(c, { theme: theme.id }, g.gen, g.cfg.profile);
   });
   app.post('/pengaturan/reset-jenis', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;
@@ -192,9 +239,11 @@ export function createApp(store = makeStore(), env = process.env) {
   app.post('/api/records', async c => { if (!await sessionUser(c)) return c.text('unauthorized', 401); const gen = store.generation ?? 0; const b = await c.req.json().catch(() => null); if (!await sessionUser(c)) return c.text('unauthorized', 401); if (!b || typeof b.title !== 'string' || !b.title.trim() || typeof b.author !== 'string' || !b.author.trim()) return c.text('invalid', 400); try { return c.json(await store.addRecord({ title: b.title.trim(), author: b.author.trim(), kind: typeof b.kind === 'string' && b.kind.trim() ? b.kind : 'book' }, gen), 201); } catch (e) { return c.text(e.code === 'STALE' ? 'stale generation' : 'storage error', e.code === 'STALE' ? 409 : 500); } });
   app.get('/api/backup', async c => {
     c.header('Cache-Control', 'no-store');
-    if (!await sessionUser(c)) return c.text('unauthorized', 401);
+    const { config, gen } = await store.getConfigSnapshot();
+    if (!userForConfig(c, config)) return c.text('unauthorized', 401);
     const data = await store.exportAll();
-    if (!userForConfig(c, data.config)) return c.text('unauthorized', 401);
+    // Backups deliberately omit the live epoch. Re-check against the live config.
+    if (data.config.appSecret !== config.appSecret || (await store.getConfigSnapshot()).gen !== gen) return c.text('unauthorized', 401);
     return c.json({ exportedAt: new Date().toISOString(), data });
   });
   app.post('/api/restore', async c => {

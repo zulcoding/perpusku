@@ -1,14 +1,14 @@
 import { copiesOf, isActive, isbnCode } from './circulation.js';
 import { copiesView } from './circulation-ui.js';
 import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
-import { esc, icon, initials, numberLabel, publicFooter, publicHeader, shell, statCards } from './ui.js';
+import { esc, icon, initials, numberLabel, publicFooter, publicHeader, shell, siteFrame } from './ui.js';
 
 const titleOrder = (a, b) => a.title.localeCompare(b.title, 'id') || a.author.localeCompare(b.author, 'id') || a.id.localeCompare(b.id);
 // Records have no acquisition timestamp across stores. "Terbaru" uses known publication years.
-const yearOrder = (a, b) => (b.year ?? 0) - (a.year ?? 0) || titleOrder(a, b);
+export const yearOrder = (a, b) => (b.year ?? 0) - (a.year ?? 0) || titleOrder(a, b);
 const demoKind = INSTALL_DEMO.kind;
 const kindLabel = kind => kind === 'book' ? 'Buku' : kind === demoKind ? 'Data contoh' : kind;
-const publicItems = items => items.filter(({ record }) => record.kind !== demoKind);
+export const publicItems = items => items.filter(({ record }) => record.kind !== demoKind);
 
 export function catalogSnapshot({ records, loans }) {
   const activeByRecord = new Map();
@@ -30,8 +30,8 @@ function bookCard({ record: b, active, copies, available }, staff) {
     <div class="book-meta"><span class="badge">${esc(b.kind === demoKind ? kindLabel(b.kind) : b.classification || kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
     ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
-const bookGrid = (items, staff = false) => `<div class="bookgrid">${items.map(item => bookCard(item, staff)).join('')}</div>`;
-const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
+export const bookGrid = (items, staff = false) => `<div class="bookgrid">${items.map(item => bookCard(item, staff)).join('')}</div>`;
+export const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
 
 export function catalogView(items, query, staff) {
   if (!staff) items = publicItems(items);
@@ -60,21 +60,8 @@ export function catalogView(items, query, staff) {
     ${matches.length ? bookGrid(matches, staff) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
 }
 
-export function landingPage(cfg, profileLabel, items, memberCount) {
-  items = publicItems(items);
-  const stats = [['book', items.length, 'Total Judul'], ['library', items.reduce((n, item) => n + item.copies, 0), 'Total Eksemplar'], ['users', memberCount, 'Anggota'], ['check', items.reduce((n, item) => n + item.available, 0), 'Eksemplar Tersedia']];
-  const featured = [...items].sort((a, b) => yearOrder(a.record, b.record)).slice(0, 6);
-  const facts = [['Jam layanan', cfg.hours, 'clock'], ['Alamat', cfg.address, 'pin'], ['Telepon', cfg.phone, 'phone'], ['Email', cfg.email, 'mail']].filter(([, value]) => value);
-  return shell(cfg.libraryName, `${publicHeader(cfg, '/')}<main class="wrap content" id="content">
-    <section class="hero"><div class="hero-copy"><p class="eyebrow">Perpustakaan · ${esc(profileLabel)}</p><h1>${esc(cfg.libraryName)}</h1><p>Temukan bacaan baru. Telusuri koleksi dan cek ketersediaan buku sebelum berkunjung.</p><form class="hero-search" method="get" action="/katalog">${searchBox('', 'Cari judul atau pengarang…')}<button class="primary">Cari Katalog ${icon('arrow')}</button></form></div>
-    <div class="hero-art" aria-hidden="true"><svg viewBox="0 0 320 248" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="166" cy="112" r="88" fill="#287048"/><path d="M66 192h199M86 204h158M74 51h14m-7-7v14m163 22h16m-8-8v16m-21-55h9m-4.5-4.5v9" stroke="#f5d28b" stroke-width="2.2" stroke-linecap="round"/><rect x="95" y="72" width="36" height="115" rx="7" fill="#dcece1"/><path d="M106 90h14m-14 8h14m-14 72h14" stroke="#417254" stroke-width="2" stroke-linecap="round"/><rect x="138" y="55" width="40" height="132" rx="7" fill="#f5d28b"/><path d="M149 75h18m-18 8h18m-18 83h18" stroke="#8c6031" stroke-width="2" stroke-linecap="round"/><g transform="rotate(-16 198 187)"><rect x="193" y="78" width="34" height="108" rx="7" fill="#8cbda1"/><path d="M203 97h14m-14 8h14m-14 61h14" stroke="#27543b" stroke-width="2" stroke-linecap="round"/></g><circle cx="70" cy="131" r="3" fill="#a9c8b0"/><circle cx="257" cy="131" r="3" fill="#a9c8b0"/></svg></div></section>
-    <section class="landing-stats" aria-label="Statistik perpustakaan">${statCards(stats)}</section>
-    <section class="public-section" aria-labelledby="featured-title"><div class="section-head"><div><p class="eyebrow">Jelajahi bacaan</p><h2 id="featured-title">Koleksi Pilihan</h2></div><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>${featured.length ? bookGrid(featured) : '<p class="card empty-state">Belum ada koleksi untuk ditampilkan.</p>'}</section>
-    <section aria-labelledby="visit-title"><div class="section-head"><div><p class="eyebrow">Informasi Pengunjung</p><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div></div>${facts.length ? `<div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><span class="stat-icon">${icon(symbol)}</span><h3>${label}</h3><p>${esc(value)}</p></article>`).join('')}</div>` : '<p class="text2">Informasi kunjungan belum tersedia.</p>'}</section></main>${publicFooter(cfg)}`, cfg.theme);
-}
-
 export function publicCatalog(cfg, content) {
-  return shell('Katalog', `${publicHeader(cfg, '/katalog')}<main class="wrap content" id="content"><p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>${content}</main>${publicFooter(cfg)}`, cfg.theme);
+  return shell('Katalog', siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content" id="content"><p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>${content}</main>${publicFooter(cfg)}`), cfg.theme);
 }
 
 export const addBookPanel = `<details class="card member-add"><summary>+ Tambah Koleksi</summary><form method="post" action="/api/records" id="add-record" hidden>

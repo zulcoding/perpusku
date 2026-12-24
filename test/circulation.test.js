@@ -62,7 +62,7 @@ test('Arena public pages expose aggregate data but keep staff pages and copy cod
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     const html = await response.text();
-    for (const label of ['Perpus &lt;Sahabat&gt;', 'Sekolah', 'Jl. Buku', '08.00–16.00 WIB', 'Ganti tema', 'href="/login"']) expect(html).toContain(label);
+    for (const label of ['Perpus &lt;Sahabat&gt;', 'Sekolah', 'Jl. Buku', '08.00–16.00 WIB', 'Ganti mode terang atau gelap', 'href="/login"']) expect(html).toContain(label);
     for (const label of ['<h1>Ringkasan', 'Admin Pribadi', 'pribadi@example.id', 'Dewi &lt;Pemustaka&gt;', 'AG-001', book.id]) expect(html).not.toContain(label);
     const catalog = await app.request('/katalog?import=1&imported=50', { headers: { cookie } });
     expect(catalog.status).toBe(200);
