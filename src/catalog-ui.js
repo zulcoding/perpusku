@@ -1,6 +1,8 @@
 import { copiesOf, isActive, isbnCode } from './circulation.js';
 import { copiesView } from './circulation-ui.js';
+import { ddcClassLabel, ddcClassOf, isDdcClass } from './ddc-ui.js';
 import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
+import { resolveTheme } from './themes/index.js';
 import { esc, icon, initials, numberLabel, publicFooter, publicHeader, shell, siteFrame } from './ui.js';
 
 const titleOrder = (a, b) => a.title.localeCompare(b.title, 'id') || a.author.localeCompare(b.author, 'id') || a.id.localeCompare(b.id);
@@ -24,13 +26,13 @@ export function catalogSnapshot({ records, loans }) {
   });
 }
 
-function bookCard({ record: b, active, copies, available }, staff) {
+function bookCard({ record: b, active, copies, available }, staff, classificationLabel) {
   const tone = (b.title.codePointAt(0) || 0) % 4;
   return `<article class="card book-card"><div class="book-top"><span class="cover tone-${tone}" aria-hidden="true">${esc(initials(b.title))}</span><div class="book-title"><h3>${esc(b.title)}</h3><p>${esc(b.author)}</p></div></div>
-    <div class="book-meta"><span class="badge">${esc(b.kind === demoKind ? kindLabel(b.kind) : b.classification || kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
+    <div class="book-meta"><span class="badge">${esc(b.kind !== demoKind && b.classification ? classificationLabel(b.classification) : kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
     ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
-export const bookGrid = (items, staff = false) => `<div class="bookgrid">${items.map(item => bookCard(item, staff)).join('')}</div>`;
+export const bookGrid = (items, { staff = false, classificationLabel = value => value } = {}) => `<div class="bookgrid">${items.map(item => bookCard(item, staff, classificationLabel)).join('')}</div>`;
 export const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
 
 export function catalogView(items, query, staff) {
@@ -44,24 +46,37 @@ export function catalogView(items, query, staff) {
   // A staff-only filter may survive sign-out in a bookmarked URL.
   const kind = !staff && query.kind === demoKind ? '' : query.kind || '';
   const category = query.kategori || '';
+  // Ignore invalid class values. A category is always exact, even when it is one digit.
+  const ddcClass = isDdcClass(query.kelas) ? query.kelas : '';
+  const matchesCategory = value => (!category || value === category) && (!ddcClass || ddcClassOf(value) === ddcClass);
   const newest = query.sort === 'terbaru';
   const inStock = query.tersedia === '1';
   const valuesFor = key => [...new Set(items.map(({ record }) => record[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id'));
   const options = (values, selected, label = v => v) => values.map(value => `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label(value))}</option>`).join('');
-  const matches = items.filter(({ record: b, available }) => (!kind || b.kind === kind) && (!category || b.classification === category) && (!inStock || available > 0) && matchesText(b))
+  const matches = items.filter(({ record: b, available }) => (!kind || b.kind === kind) && matchesCategory(b.classification) && (!inStock || available > 0) && matchesText(b))
     .sort((a, b) => (newest ? yearOrder : titleOrder)(a.record, b.record));
+  let classFilter = '';
+  if (ddcClass) {
+    const otherFilters = new URLSearchParams(Object.entries({ q, kind, kategori: category, sort: newest ? 'terbaru' : '', tersedia: inStock ? '1' : '' }).filter(([, value]) => value)).toString();
+    const href = otherFilters ? `/katalog?${otherFilters}` : '/katalog';
+    const label = esc(ddcClassLabel(ddcClass));
+    classFilter = `<a class="btn ghost" href="${esc(href)}" aria-label="Hapus filter kelas: ${label}">Kelas: ${label} ×</a>`;
+  }
   return `<form class="card catalog-form" method="get" action="/katalog">
+    ${ddcClass ? `<input type="hidden" name="kelas" value="${ddcClass}">` : ''}
     <div class="catalog-query"><label for="catalog-search">Cari koleksi</label>${searchBox(q, 'Judul, pengarang, penerbit, atau ISBN…', 'catalog-search')}</div>
     <div><label for="catalog-kind">Jenis</label><select id="catalog-kind" name="kind"><option value="">Semua jenis</option>${options(valuesFor('kind'), kind, kindLabel)}</select></div>
-    <div><label for="catalog-category">Kategori</label><select id="catalog-category" name="kategori"><option value="">Semua kategori</option>${options(valuesFor('classification'), category)}</select></div>
+    <div><label for="catalog-category">Kategori</label><select id="catalog-category" name="kategori"><option value=""${category ? '' : ' selected'}>Semua kategori</option>${options(valuesFor('classification'), category)}</select></div>
     <div><label for="catalog-sort">Urutkan</label><select id="catalog-sort" name="sort"><option value="judul">Judul (A–Z)</option><option value="terbaru"${newest ? ' selected' : ''}>Terbaru (tahun terbit)</option></select></div>
-    <label class="stock-toggle"><input name="tersedia" type="checkbox" value="1"${inStock ? ' checked' : ''}> Hanya tersedia</label><div class="action-row filter-actions"><button class="primary">Terapkan</button>${q || kind || category || newest || inStock ? '<a class="btn ghost" href="/katalog">Atur ulang</a>' : ''}</div></form>
+    <label class="stock-toggle"><input name="tersedia" type="checkbox" value="1"${inStock ? ' checked' : ''}> Hanya tersedia</label><div class="action-row filter-actions">${classFilter}<button class="primary">Terapkan</button>${q || kind || category || ddcClass || newest || inStock ? '<a class="btn ghost" href="/katalog">Atur ulang</a>' : ''}</div></form>
     <p class="results-count">${numberLabel(matches.length)} dari ${numberLabel(items.length)} judul</p>
-    ${matches.length ? bookGrid(matches, staff) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
+    ${matches.length ? bookGrid(matches, { staff }) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
 }
 
 export function publicCatalog(cfg, content) {
-  return shell('Katalog', siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content" id="content"><p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>${content}</main>${publicFooter(cfg)}`), cfg.theme);
+  const intro = '<p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>';
+  const editorial = resolveTheme(cfg.theme).id === 'editorial';
+  return shell('Katalog', siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content${editorial ? ' editorial-catalog' : ''}" id="content">${editorial ? `<div class="editorial-catalog-intro">${intro}</div>` : intro}${content}</main>${publicFooter(cfg)}`), cfg.theme);
 }
 
 export const addBookPanel = `<details class="card member-add"><summary>+ Tambah Koleksi</summary><form method="post" action="/api/records" id="add-record" hidden>

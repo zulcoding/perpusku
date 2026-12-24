@@ -19,6 +19,15 @@ const requiredTokens = [
 const modeTokens = ['bg', 'surface', 'text', 'muted', 'border', 'accent', 'danger'];
 const inlineCss = html => html.match(/<style>([\s\S]+?)<\/style>/)?.[1];
 const cssDeclarations = block => Object.fromEntries([...block.matchAll(/--([\w-]+):\s*([^;]+)(?:;|$)/g)].map(([, name, value]) => [name, value.trim()]));
+const paletteBlocks = theme => theme.tokens.trim().split('\n@media screen{');
+const palette = css => cssDeclarations(css.slice(css.indexOf('{') + 1, css.indexOf('}')));
+const luminance = hex => {
+  expect(hex).toMatch(/^#[0-9a-f]{6}$/i);
+  return [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+    const channel = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
+    return sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  }, 0);
+};
 const injected = `" data-injected="1"><style>@import 'https://example.invalid/theme.css';</style><script>alert(1)</script>`;
 const htmlHasTheme = (html, theme) => {
   expect(html).toContain(`<html lang="id" data-theme="${theme.id}" data-color-mode="light">`);
@@ -28,8 +37,9 @@ const htmlHasTheme = (html, theme) => {
 };
 
 test('static theme registry has unique IDs, valid metadata and safe, bounded light/dark CSS', () => {
-  expect(DEFAULT_THEME.id).toBe('lontar');
-  expect(THEMES.map(({ id, layout }) => [id, layout])).toEqual([['lontar', 'sidebar'], ['arunika', 'topbar']]);
+  expect(DEFAULT_THEME.id).toBe('editorial');
+  expect(DEFAULT_THEME.name).toBe('Editorial Klasik');
+  expect(THEMES.map(({ id, layout }) => [id, layout])).toEqual([['editorial', 'topbar'], ['lontar', 'sidebar'], ['arunika', 'topbar']]);
   expect(new Set(THEMES.map(theme => theme.id)).size).toBe(THEMES.length);
   for (const theme of THEMES) {
     expect(theme.id).toMatch(/^[a-z][a-z0-9-]*$/);
@@ -39,12 +49,12 @@ test('static theme registry has unique IDs, valid metadata and safe, bounded lig
     expect(LAYOUT_VARIANTS).toContain(theme.layout);
     expect(theme.themeColor).toMatch(/^#[0-9a-f]{6}$/i);
     const root = `html[data-theme=${theme.id}]`;
-    const blocks = theme.tokens.trim().split('\n@media screen{');
+    const blocks = paletteBlocks(theme);
     expect(blocks).toHaveLength(2);
     expect(blocks[0]).toStartWith(`${root}{color-scheme:light;`);
     // Dark values are screen-only; print inherits the complete light palette.
     expect(blocks[1]).toStartWith(`${root}[data-color-mode=dark]{color-scheme:dark;`);
-    const [light, dark] = blocks.map(css => cssDeclarations(css.slice(css.indexOf('{') + 1, css.indexOf('}'))));
+    const [light, dark] = blocks.map(palette);
     for (const token of requiredTokens) expect(light[token], `${theme.id} light token ${token}`).toBeTruthy();
     for (const token of modeTokens) {
       expect(dark[token], `${theme.id} dark token ${token}`).toBeTruthy();
@@ -58,6 +68,17 @@ test('static theme registry has unique IDs, valid metadata and safe, bounded lig
       expect(css).not.toContain(inactive.overrides.trim());
     }
     expect(css).not.toMatch(/rindang|teduh|senja/i);
+  }
+});
+
+test('editorial quick-action focus ring contrasts with the banner in both modes', () => {
+  const theme = resolveTheme('editorial');
+  const css = cssForTheme(theme);
+  expect(css).toMatch(/\.quick-banner\{[^}]*background:var\(--brand\)/);
+  expect(css).toContain('.quick-banner .btn:focus-visible{outline-color:var(--on-brand)}');
+  for (const { brand, 'on-brand': onBrand } of paletteBlocks(theme).map(palette)) {
+    const [banner, ring] = [luminance(brand), luminance(onBrand)];
+    expect((Math.max(banner, ring) + 0.05) / (Math.min(banner, ring) + 0.05)).toBeGreaterThanOrEqual(3);
   }
 });
 
@@ -121,7 +142,7 @@ for (const [label, themeId] of [...THEMES.map(theme => [theme.id, theme.id]), ['
       expect(login.status).toBe(302);
       const auth = withCookie(cookieFrom(login));
       const data = await store.exportAll();
-      expect(data.config.theme).toBe('lontar');
+      expect(data.config.theme).toBe('editorial');
       if (themeId === undefined) delete data.config.theme;
       else data.config.theme = themeId;
       data.records.push({ id: bookId, title: 'Buku <img onerror=alert(7)>', author: 'A & B', kind: 'book', copies: 3 });
@@ -155,11 +176,11 @@ for (const [label, themeId] of [...THEMES.map(theme => [theme.id, theme.id]), ['
         expect(html).toContain('Buku &lt;img onerror=alert(7)&gt;');
         expect(html).not.toContain('<img onerror=');
       }
-      expect(loginPage).toContain('<h2>Masuk Petugas</h2>');
+      expect(loginPage).toContain(theme.id === 'editorial' ? '<h1>Masuk Petugas</h1>' : '<h2>Masuk Petugas</h2>');
       expect(landing).toContain(`data-landing="${theme.id}"`);
       const statsAfterFeatured = landing.indexOf('id="featured-title"') < landing.indexOf('aria-label="Statistik perpustakaan"');
       expect(statsAfterFeatured).toBe(theme.id === 'lontar');
-      expect(landing).toContain(theme.id === 'lontar' ? 'class="shelf-art"' : 'class="floating-books"');
+      expect(landing).toContain(`class="${{ editorial: 'editorial-shelf', lontar: 'shelf-art', arunika: 'floating-books' }[theme.id]}"`);
       expect(landing).toContain('<div class="num">3</div><div class="lbl">Total Eksemplar</div>');
       expect(landing).toContain('<div class="num">1</div><div class="lbl">Eksemplar Tersedia</div>');
       expect(catalog).toContain('1 dari 1 judul');
@@ -170,6 +191,12 @@ for (const [label, themeId] of [...THEMES.map(theme => [theme.id, theme.id]), ['
       const dashboard = await htmlAt('/', auth);
       expect(dashboard).toContain('<h1>Ringkasan</h1>');
       expect(dashboard).toContain('method="post" action="/logout"');
+      // Rendering an upgraded/restored install must honor a stored valid ID
+      // without saving a new one, even when the picker displays a fallback.
+      const settings = await htmlAt('/pengaturan', auth);
+      const picker = [...settings.matchAll(/name="theme" value="([^"]+)"( checked)? required/g)];
+      expect(picker.map(([, id]) => id)).toEqual(['editorial', 'lontar', 'arunika']);
+      expect(picker.filter(([, , checked]) => checked).map(([, id]) => id)).toEqual([theme.id]);
       for (const [path, title] of [['/anggota', 'Anggota'], ['/sirkulasi', 'Peminjaman'], ['/laporan', 'Laporan'], ['/pengaturan', 'Pengaturan &amp; Profil']]) {
         const denied = await request(path);
         expect(denied.status).toBe(302);

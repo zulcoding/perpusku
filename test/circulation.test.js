@@ -50,7 +50,7 @@ const returnToken = (request, book) => preview(request, { mode: 'kembali', book 
 const backup = async request => (await request('/api/backup')).json();
 const addLoanBook = store => store.addRecord({ title: 'Buku Sirkulasi', author: 'Penulis', kind: 'book' });
 
-test('Arena public pages expose aggregate data but keep staff pages and copy codes protected', () => withFile(async store => {
+test('public pages expose aggregate data but keep staff pages and copy codes protected', () => withFile(async store => {
   const before = createApp(store, {});
   expect((await before.request('/')).headers.get('location')).toBe('/install');
   expect((await before.request('/katalog')).headers.get('location')).toBe('/install');
@@ -161,7 +161,8 @@ test('public landing totals and catalog filters reflect copies, active loans, an
   expect(statsIn(landing)).toEqual({ 'Total Judul': '3', 'Total Eksemplar': '4', Anggota: '1', 'Eksemplar Tersedia': '1' });
   expect(landing).not.toMatch(/1\.240|12\.400/);
   expect(landing).toContain('name="viewport" content="width=device-width,initial-scale=1"');
-  expect(landing).toContain('class="ghost menu-toggle" aria-expanded="false" aria-controls="site-nav"');
+  expect(landing).toContain('<a href="/katalog">Katalog</a>');
+  expect(landing).toContain('<a href="/" aria-current="page">Beranda</a>');
   expect(landing).toMatch(/class="cover tone-\d" aria-hidden="true">ZA<\/span>/);
   expect(titlesIn(landing)).toEqual(['Buletin Alam', 'Zebra Alam', 'Atlas Alam']);
   const catalog = await publicPage('/katalog');
@@ -483,7 +484,7 @@ test('confirmed profile reset preserves circulation data and updates the public 
   const reset = await request('/pengaturan/reset-jenis', form({ newProfile: 'small', password: 'password123', confirm: 'yes' }));
   expect(reset.status).toBe(302);
   expect((await backup(request)).data).toEqual({ ...before, config: { ...before.config, profile: 'small' } });
-  expect(await (await app.request('/')).text()).toContain('<p class="eyebrow">Perpustakaan · Kecil / Desa</p>');
+  expect(await (await app.request('/')).text()).toContain('<span>Perpustakaan · Kecil / Desa</span>');
   expect((await commit(request, await returnToken(request, copy))).status).toBe(303);
 }));
 

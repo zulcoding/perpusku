@@ -32,7 +32,7 @@ async function login(app) {
   return response.headers.get('set-cookie').split(';')[0];
 }
 
-test('settings picker switches presentation both ways without changing data or catalog behavior', () => fixture(async ({ app, store, reopen }) => {
+test('settings picker switches all three presentations without changing data or catalog behavior', () => fixture(async ({ app, store, reopen }) => {
   const data = await store.exportAll();
   const old = book('Alfa Membaca', 2017, 'Fiksi', 2);
   const newer = book('Zebra Membaca', 2025, 'Fiksi', 1);
@@ -56,7 +56,7 @@ test('settings picker switches presentation both ways without changing data or c
     const html = await get(catalogURL, theme);
     expect(html).toContain('2 dari 4 judul');
     expect([...html.matchAll(/<div class="book-title"><h3>([^<]+)<\/h3>/g)].map(match => match[1])).toEqual([newer.title, old.title]);
-    return html.match(/<main [\s\S]+?<\/main>/)[0];
+    return html.match(/<form class="card catalog-form"[\s\S]+?(?=<\/main>)/)[0];
   };
   const readLanding = async theme => {
     const html = await get('/', theme);
@@ -66,8 +66,8 @@ test('settings picker switches presentation both ways without changing data or c
     const stats = [...html.matchAll(/<div class="num">(\d+)<\/div><div class="lbl">([^<]+)<\/div>/g)].map(([, n, label]) => [label, n]);
     expect(Object.fromEntries(stats)).toEqual({ 'Total Judul': '4', 'Total Eksemplar': '5', Anggota: '1', 'Eksemplar Tersedia': '4' });
   };
-  await readLanding('lontar');
-  const originalCatalog = await readCatalog('lontar');
+  await readLanding('editorial');
+  const originalCatalog = await readCatalog('editorial');
   const initial = await app.request('/pengaturan/tema', post({ theme: 'arunika' }));
   expect(initial.headers.get('location')).toBe('/login');
   for (const params of [{}, { theme: 'Lontar' }, { theme: 'rindang' }, { theme: 'teduh' }, { theme: 'senja' }, { theme: '__proto__' }, [['theme', 'lontar'], ['theme', 'arunika']]]) {
@@ -77,24 +77,24 @@ test('settings picker switches presentation both ways without changing data or c
   expect((await app.request('/pengaturan/tema?theme=arunika', auth(cookie))).status).toBe(404);
   expect(await store.exportAll()).toEqual(data);
 
-  for (const theme of ['arunika', 'lontar']) {
+  for (const theme of ['arunika', 'lontar', 'editorial']) {
     const save = await app.request('/pengaturan/tema', post({ theme, libraryName: 'Tidak boleh berubah', profile: 'pemda' }, cookie, { 'sec-fetch-site': 'same-origin' }));
     expect(save.status).toBe(302);
     expect(save.headers.get('location')).toBe('/pengaturan');
     const settings = await get('/pengaturan', theme, auth(cookie), reopen());
     expect(settings).toContain(`name="theme" value="${theme}" checked`);
-    expect([...settings.matchAll(/name="theme" value="([^"]+)"/g)].map(match => match[1])).toEqual(['lontar', 'arunika']);
+    expect([...settings.matchAll(/name="theme" value="([^"]+)"/g)].map(match => match[1])).toEqual(['editorial', 'lontar', 'arunika']);
     expect(await store.exportAll()).toEqual({ ...data, config: { ...data.config, theme } });
     expect(await readCatalog(theme)).toBe(originalCatalog);
     await readLanding(theme);
-    expect(await get('/login', theme)).toContain('<h2>Masuk Petugas</h2>');
+    expect(await get('/login', theme)).toContain(theme === 'editorial' ? '<h1>Masuk Petugas</h1>' : '<h2>Masuk Petugas</h2>');
     expect(await get('/', theme, auth(cookie))).toContain('<h1>Ringkasan</h1>');
   }
 }));
 
-for (const theme of ['lontar', 'arunika']) {
+for (const theme of ['editorial', 'lontar', 'arunika']) {
   test(`${theme}: POST logout expires cookie and invalidates all sessions across restart and backup restore`, () => fixture(async ({ app, store, reopen }) => {
-    if (theme === 'arunika') await store.updateConfigFields({ theme });
+    if (theme !== 'editorial') await store.updateConfigFields({ theme });
     const cookie = await login(app);
     const otherDevice = await login(app);
     const backup = (await (await app.request('/api/backup', auth(cookie))).json()).data;

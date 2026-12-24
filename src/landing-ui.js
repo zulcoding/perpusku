@@ -1,6 +1,7 @@
 import { bookGrid, publicItems, searchBox, yearOrder } from './catalog-ui.js';
+import { ddcClassLabel, ddcClassOf, shortDdc } from './ddc-ui.js';
 import { resolveTheme } from './themes/index.js';
-import { esc, icon, publicFooter, publicHeader, shell, siteFrame, statCards } from './ui.js';
+import { esc, icon, numberLabel, publicFooter, publicHeader, shell, siteFrame, statCards } from './ui.js';
 
 const search = () => `<form class="hero-search" method="get" action="/katalog">${searchBox('', 'Cari judul atau pengarang…')}<button class="primary">Cari Katalog ${icon('arrow')}</button></form>`;
 const books = featured => featured.length ? bookGrid(featured) : '<p class="card empty-state">Belum ada koleksi untuk ditampilkan.</p>';
@@ -39,13 +40,68 @@ function arunikaLanding({ title, profileLabel, featured, stats, facts }) {
   </main>`;
 }
 
-const landings = new Map([['lontar', lontarLanding], ['arunika', arunikaLanding]]);
+const titleSegments = new Intl.Segmenter('id', { granularity: 'grapheme' });
+function spineTitle(title) {
+  let shortened = '';
+  let count = 0;
+  for (const { segment } of titleSegments.segment(title.trim())) {
+    if (count++ === 24) return `${shortened.trimEnd()}…`;
+    shortened += segment;
+  }
+  return shortened;
+}
+
+function editorialShelf(featured, available, hours) {
+  const spines = featured.map(({ record: { title } }) => `<div class="spine"><span>${esc(spineTitle(title))}</span></div>`);
+  while (spines.length < 6) spines.push('<div class="spine blank"></div>');
+  return `<div class="editorial-art">
+    <div class="editorial-floats"><div class="shelf-note"><b>${numberLabel(available)}</b><span>eksemplar tersedia</span></div>${hours ? `<div class="shelf-note shelf-hours"><b>${esc(hours)}</b><span>Jam layanan</span></div>` : ''}</div>
+    <div class="editorial-shelf" aria-hidden="true">${spines.join('')}</div>
+  </div>`;
+}
+
+function categoryChips(items) {
+  const counts = new Map();
+  for (const { record: { classification } } of items) {
+    if (classification?.trim()) counts.set(classification, (counts.get(classification) ?? 0) + 1);
+  }
+  // Keep the existing chip order: each class takes the slot of its highest-ranked code.
+  const ranked = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b, 'id'));
+  const chips = new Map();
+  for (const category of ranked) {
+    const ddcClass = ddcClassOf(category);
+    const params = new URLSearchParams(ddcClass ? { kelas: ddcClass } : { kategori: category }).toString();
+    if (chips.has(params)) continue;
+    const label = ddcClass ? ddcClassLabel(ddcClass) : category;
+    chips.set(params, `<a href="/katalog?${esc(params)}">${esc(label)}</a>`);
+    if (chips.size === 5) break;
+  }
+  return chips.size ? `<div class="chips editorial-chips" aria-label="Kategori koleksi">${[...chips.values()].join('')}</div>` : '';
+}
+
+function editorialLanding({ title, items, featured, stats, facts, hours }) {
+  return `<main class="wrap content editorial-home" id="content" data-landing="editorial">
+    <section class="editorial-hero"><div class="editorial-intro"><p class="eyebrow">${esc(title)}</p><h1>Buku yang kamu cari, <em>ada di rak kami.</em></h1>
+      <p class="hero-lead">${items.length ? `Telusuri <strong>${numberLabel(items.length)} judul</strong> koleksi dan cek ketersediaan eksemplar sebelum berkunjung.` : 'Saat ini ada <strong>0 judul</strong> di katalog. Koleksi akan tampil setelah ditambahkan oleh petugas.'}</p>
+      <form class="hero-search" method="get" action="/katalog">${searchBox('', 'Cari judul, pengarang, atau ISBN…')}<button class="primary">Cari Katalog ${icon('arrow')}</button></form>${categoryChips(items)}</div>
+      ${editorialShelf(featured, stats[3][1], hours)}
+    </section>
+    <section class="editorial-stats" aria-label="Statistik perpustakaan">${stats.map(([, value, label]) => `<div class="stat"><div class="num">${numberLabel(value)}</div><div class="lbl">${label}</div></div>`).join('')}</section>
+    <section class="editorial-featured" aria-labelledby="featured-title"><div class="section-head"><div><p class="eyebrow">Dari rak kami</p><h2 id="featured-title">Koleksi Pilihan</h2></div><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>
+      ${featured.length ? bookGrid(featured, { classificationLabel: shortDdc }) : `<div class="card empty-state">${icon('book')}<h3>Belum ada koleksi untuk ditampilkan.</h3><p>Judul pilihan akan muncul di sini saat katalog mulai terisi.</p></div>`}
+    </section>
+    ${facts.length ? `<section class="editorial-visit" aria-labelledby="visit-title"><div class="section-head"><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div><div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><h3>${icon(symbol)} ${label}</h3><p>${esc(value)}</p></article>`).join('')}</div></section>` : ''}
+  </main>`;
+}
+
+const landings = new Map([['editorial', editorialLanding], ['lontar', lontarLanding], ['arunika', arunikaLanding]]);
 
 export function landingPage(cfg, profileLabel, items, memberCount) {
   items = publicItems(items);
   const stats = [['book', items.length, 'Total Judul'], ['library', items.reduce((n, item) => n + item.copies, 0), 'Total Eksemplar'], ['users', memberCount, 'Anggota'], ['check', items.reduce((n, item) => n + item.available, 0), 'Eksemplar Tersedia']];
   const featured = [...items].sort((a, b) => yearOrder(a.record, b.record)).slice(0, 6);
   const facts = [['Jam layanan', cfg.hours, 'clock'], ['Alamat', cfg.address, 'pin'], ['Telepon', cfg.phone, 'phone'], ['Email', cfg.email, 'mail']].filter(([, value]) => value);
-  const landing = landings.get(resolveTheme(cfg.theme).id)({ title: cfg.libraryName, profileLabel, featured, stats, facts });
-  return shell(cfg.libraryName, siteFrame(publicHeader(cfg, '/'), `${landing}${publicFooter(cfg)}`), cfg.theme);
+  const { id } = resolveTheme(cfg.theme);
+  const landing = landings.get(id)({ title: cfg.libraryName, profileLabel, items, featured, stats, facts, hours: String(cfg.hours ?? '').trim() });
+  return shell(cfg.libraryName, siteFrame(publicHeader(cfg, '/'), `${landing}${publicFooter(cfg, id === 'editorial' ? profileLabel : undefined)}`), cfg.theme);
 }
