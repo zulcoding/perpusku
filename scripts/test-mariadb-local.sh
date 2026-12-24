@@ -20,6 +20,7 @@ PORT="${PK_MARIA_PORT:-13306}"
 PID=""
 CLEANED=0
 cleanup() {
+  trap '' INT TERM
   [ "$CLEANED" = 1 ] && return
   CLEANED=1
   [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
