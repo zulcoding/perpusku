@@ -171,6 +171,12 @@ for (const [label, themeId] of [...THEMES.map(theme => [theme.id, theme.id]), ['
       const dashboard = await htmlAt('/', auth);
       expect(dashboard).toContain('<h1>Ringkasan</h1>');
       expect(dashboard).toContain('method="post" action="/logout"');
+      // Rendering an upgraded/restored install must honor a stored valid ID
+      // without saving a new one, even when the picker displays a fallback.
+      const settings = await htmlAt('/pengaturan', auth);
+      const picker = [...settings.matchAll(/name="theme" value="([^"]+)"( checked)? required/g)];
+      expect(picker.map(([, id]) => id)).toEqual(['editorial', 'lontar', 'arunika']);
+      expect(picker.filter(([, , checked]) => checked).map(([, id]) => id)).toEqual([theme.id]);
       for (const [path, title] of [['/anggota', 'Anggota'], ['/sirkulasi', 'Peminjaman'], ['/laporan', 'Laporan'], ['/pengaturan', 'Pengaturan &amp; Profil']]) {
         const denied = await request(path);
         expect(denied.status).toBe(302);

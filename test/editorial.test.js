@@ -45,7 +45,8 @@ test('editorial empty landing keeps search, a blank shelf and honest counts', ()
 
 test('editorial shelf escapes and shortens featured titles and chips use real catalog filters', () => fixture(async (app, store) => {
   const classification = '398.2 / Cerita & <Daerah>';
-  const title = `A<img onerror=x> ${'📖'.repeat(20)} akhir`;
+  // The whole payload fits on the raw spine; truncation alone cannot defang it.
+  const title = `A<svg/onload=alert(7)> ${'📖'.repeat(20)} akhir`;
   await store.addRecord({ title, author: 'A & B', classification, copies: 3, kind: 'book' });
   await store.addRecord({ title: 'Cerita Rakyat', author: 'Penulis', kind: 'book' });
   const noHours = await htmlAt(app, '/');
@@ -53,9 +54,9 @@ test('editorial shelf escapes and shortens featured titles and chips use real ca
   await store.updateConfigFields({ hours: '08.00–16.00 & <libur>' });
   const landing = await htmlAt(app, '/');
   expect(landing).toContain('<b>08.00–16.00 &amp; &lt;libur&gt;</b><span>Jam layanan</span>');
-  expect(landing).toContain(`<div class="spine"><span>A&lt;img onerror=x&gt; ${'📖'.repeat(7)}…</span></div>`);
-  expect(landing).not.toContain('<img onerror=');
-  expect(landing).toContain(`<h3>A&lt;img onerror=x&gt; ${'📖'.repeat(20)} akhir</h3>`);
+  expect(landing).toContain('<div class="spine"><span>A&lt;svg/onload=alert(7)&gt; 📖…</span></div>');
+  expect(landing).not.toContain('<svg/onload=');
+  expect(landing).toContain(`<h3>A&lt;svg/onload=alert(7)&gt; ${'📖'.repeat(20)} akhir</h3>`);
   expect(landing).toContain('<b>4</b><span>eksemplar tersedia</span>');
   expect(landing).toContain('<strong>2 judul</strong>');
   expect(landing).toContain('>Tersedia</span>');

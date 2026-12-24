@@ -15,7 +15,13 @@ Lontar and Arunika started as distinct layouts inspired by the first PustakaKu a
 - **Lontar** (`lontar`), inspired by the original UI at `fd5ddea`: desktop sidebar, warm brown and cream palette, serif headings, left-bordered book rows. Its landing page puts the bookshelf hero and classic search first, featured collection second, and a double-bordered statistics strip before visit information.
 - **Arunika** (`arunika`), inspired by Arena round 1 A, with `357b0f3` as a reference: desktop topbar, modern sans-serif type, floating books in a dark split hero, pill search, overlapping statistics and a rounded book grid. Both layouts collapse to a mobile hamburger while keeping staff sign-out visible.
 
-The installer writes `config.theme = 'editorial'`. The staff-only **Pengaturan → Tema Tampilan** form (`POST /pengaturan/tema`) accepts exactly one registered ID and updates only `config.theme`. Existing `lontar` and `arunika` settings continue to use those themes. Missing, obsolete (including Rindang), or malformed IDs resolve to Editorial Klasik without rewriting config. Old installs and backups need no migration. Theme selection is independent of the existing browser-local `pk-theme` light/dark preference.
+Theme resolution order on install, upgrade, and restore:
+
+1. The installer writes `config.theme = 'editorial'` for a new installation.
+2. An existing installation or restored backup with a registered ID uses that exact ID. In particular, `lontar` and `arunika` take precedence over the new default and are not migrated.
+3. A missing, obsolete (including Rindang), or malformed ID displays Editorial Klasik as a read-only fallback; rendering never rewrites `config.theme`.
+
+The staff-only **Pengaturan → Tema Tampilan** picker lists Editorial Klasik, Lontar, and Arunika, with only the resolved theme selected. Its explicit save (`POST /pengaturan/tema`) accepts exactly one registered ID and updates only `config.theme`. Old installs and backups need no migration. Theme selection is independent of the existing browser-local `pk-theme` light/dark preference.
 
 Each theme has its own landing partial. Catalog data, filters and ordering, statistic calculations, access rules, routes and primitives (forms, book cards, navigation) are shared. Only registered metadata reaches `data-theme` and `theme-color`; no template, class name or CSS is read from config. Inline CSS contains only the active token/layout/override bundle and shared styles (at most 25 KB); there are no external theme assets. Print always uses the light palette.
 
