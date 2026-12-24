@@ -67,7 +67,7 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         const status = document.getElementById('camera-status'), stopBtn = document.getElementById('camera-stop');
         let stream = null, timer = null, done = false, generation = 0;
         const checksumOk = (format, value) => {
-          if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\d+$/.test(value)) return true;
+          if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\\d+$/.test(value)) return true;
           const digits = [...value].map(Number), check = digits.pop();
           const weights = format === 'ean_13' ? [1, 3] : [3, 1];
           const sum = digits.reduce((total, d, i) => total + d * weights[i % 2], 0);
@@ -111,10 +111,14 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
                 const found = await detector.detect(video);
                 // Stop/close during detect wins: never submit after close.
                 if (done || gen !== generation) return;
-                const hit = found.find(code => code.rawValue?.trim() && checksumOk(code.format, code.rawValue.trim()));
-                if (!hit) return;
+                const limit = scan.maxLength > 0 ? scan.maxLength : 96;
+                const hit = found.find(code => { const v = code.rawValue?.trim(); return v && v.length <= limit && checksumOk(code.format, v); });
+                if (!hit) {
+                  if (found.some(code => (code.rawValue?.trim().length || 0) > limit)) status.textContent = 'Kode terdeteksi terlalu panjang, tidak dipakai. Pakai pemindai USB atau ketik kode.';
+                  return;
+                }
                 done = true;
-                scan.value = hit.rawValue.trim().slice(0, scan.maxLength > 0 ? scan.maxLength : 96);
+                scan.value = hit.rawValue.trim();
                 stopCamera();
                 scan.form.requestSubmit();
               } catch { /* frame belum terbaca, lanjut */ } finally { detecting = false; }

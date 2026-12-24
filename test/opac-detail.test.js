@@ -130,4 +130,18 @@ test('circulation scan box offers camera scan with honest fallbacks and no auto-
   expect(html).toContain('camBtn.disabled = true');
   expect(html).toContain('pending.getTracks()');
   expect(html).not.toContain('Konfirmasi Pengembalian</button> <a');
+  // Overlength QR must be rejected, never truncated into another code.
+  expect(html).not.toContain('.slice(0, scan.maxLength');
+  expect(html).toContain('v.length <= limit');
+  expect(html).toContain('terlalu panjang, tidak dipakai');
+  // Emitted checksum guard must keep the digit class (template literal
+  // would otherwise eat the backslash and emit /^d+$/).
+  expect(html).toContain('/^\\d+$/');
+  expect(html).not.toContain('/^d+$/');
+  const fn = html.match(/const checksumOk = \(format, value\) => \{[\s\S]*?\n        \};/);
+  expect(fn).not.toBeNull();
+  const checksumOk = new Function(`${fn[0]}; return checksumOk;`)();
+  expect(checksumOk('ean_13', '5901234123457')).toBe(true);
+  expect(checksumOk('ean_13', '5901234123458')).toBe(false);
+  expect(checksumOk('qr_code', 'AG-001')).toBe(true);
 }));
