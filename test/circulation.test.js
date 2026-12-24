@@ -7,8 +7,8 @@ import { createApp } from '../src/app.js';
 import { makeStore, FileStore, MySqlStore } from '../src/store.js';
 
 const installFields = { libraryName: 'Perpus <Sahabat>', profile: 'school', address: 'Jl. Buku', hours: '08.00–16.00 WIB', adminName: 'Admin Pribadi', adminEmail: 'pribadi@example.id', username: 'admin', password: 'password123', password2: 'password123' };
-const form = fields => ({ method: 'POST', body: new URLSearchParams(fields) });
-const json = data => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+const form = fields => ({ method: 'POST', headers: { origin: 'http://localhost' }, body: new URLSearchParams(fields) });
+const json = data => ({ method: 'POST', headers: { origin: 'http://localhost', 'content-type': 'application/json' }, body: JSON.stringify(data) });
 const field = (html, name) => {
   const match = html.match(new RegExp(`name="${name}" value="([^"]+)"`));
   expect(match, `missing form field ${name}`).not.toBeNull();
@@ -507,14 +507,15 @@ for (const mode of ['pinjam', 'kembali']) {
       const otherDevice = await app.request('/login', form(installFields));
       expect(otherDevice.status).toBe(302);
       const cookie = otherDevice.headers.get('set-cookie').split(';')[0];
-      expect((await app.request('/logout', { ...form({}), headers: { cookie } })).status).toBe(303);
+      const logout = form({});
+      expect((await app.request('/logout', { ...logout, headers: { ...logout.headers, cookie } })).status).toBe(303);
     } finally { resumeWrite(); }
     expect((await confirmation).status).toBe(409);
     expect(await store.circulationSnapshot()).toEqual(before);
     const response = await app.request('/login', form(installFields));
     expect(response.status).toBe(302);
     const cookie = response.headers.get('set-cookie').split(';')[0];
-    const fresh = (path, opts) => app.request(path, { ...opts, headers: { cookie } });
+    const fresh = (path, opts) => app.request(path, { ...opts, headers: { ...opts?.headers, cookie } });
     expect((await commit(fresh, token)).status).toBe(403);
     expect(await store.circulationSnapshot()).toEqual(before);
     const refreshed = await (mode === 'pinjam' ? loanToken(fresh, code) : returnToken(fresh, code));

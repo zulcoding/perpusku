@@ -19,7 +19,7 @@ afterEach(async () => {
 
 const form = values => ({
   method: 'POST',
-  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  headers: { 'x-pustakaku-client': '1', 'content-type': 'application/x-www-form-urlencoded' },
   body: new URLSearchParams(values)
 });
 const installValues = (overrides = {}) => ({
@@ -50,7 +50,7 @@ const installAndLogin = async ({ env = {}, overrides = {}, store } = {}) => {
   expect(login.headers.get('location')).toBe('/');
   return { app, store: actualStore, cookie: cookieFrom(login) };
 };
-const withCookie = (cookie, init = {}) => ({ ...init, headers: { ...(init.headers || {}), cookie } });
+const withCookie = (cookie, init = {}) => ({ ...init, headers: { 'x-pustakaku-client': '1', ...init.headers, cookie } });
 
 // Installer, bootstrap and lock behavior are security boundaries, not only UI flows.
 test('installer enforces bootstrap, validates credentials, and locks atomically', async () => {
@@ -97,11 +97,11 @@ test('health reports installation and auth guards all administrative APIs', asyn
 
   const protectedRequests = [
     app.request('/api/records'),
-    app.request('/api/records', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }),
+    app.request('/api/records', { method: 'POST', headers: { origin: 'http://localhost', 'content-type': 'application/json' }, body: '{}' }),
     app.request('/api/backup'),
-    app.request('/api/restore', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }),
-    app.request('/api/books/import', { method: 'POST', headers: { 'content-type': 'text/csv' }, body: 'judul,pengarang\nA,B' }),
-    app.request('/api/books/seed', { method: 'POST' })
+    app.request('/api/restore', { method: 'POST', headers: { origin: 'http://localhost', 'content-type': 'application/json' }, body: '{}' }),
+    app.request('/api/books/import', { method: 'POST', headers: { origin: 'http://localhost', 'content-type': 'text/csv' }, body: 'judul,pengarang\nA,B' }),
+    app.request('/api/books/seed', { method: 'POST', headers: { origin: 'http://localhost' } })
   ];
   for (const response of await Promise.all(protectedRequests)) expect(response.status).toBe(401);
 

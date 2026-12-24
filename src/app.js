@@ -31,19 +31,32 @@ const profileCards = selected => `<div class="profilecards">${PROFILES.map(p => 
 
 const themePicker = cfg => `<form class="card theme-picker" method="post" action="/pengaturan/tema"><fieldset><legend>Tema Tampilan</legend><p class="hint">Tema berlaku untuk seluruh instalasi. Data perpustakaan tidak berubah.</p>${THEMES.map(theme => `<label class="profile-option"><input type="radio" name="theme" value="${theme.id}"${theme === resolveTheme(cfg.theme) ? ' checked' : ''} required><span><strong>${theme.name}</strong><span class="hint theme-description">${theme.description}</span></span></label>`).join('')}</fieldset><button class="primary">Simpan Tema</button></form>`;
 
-// SameSite=Lax alone doesn't reject form posts from sibling subdomains. Prefer
-// browser fetch metadata (also works behind TLS termination) over request URL.
-function isCrossOrigin(c) {
+function trustedPost(c, publicOrigin) {
   const site = c.req.header('sec-fetch-site');
-  if (site === 'cross-site' || site === 'same-site') return true;
+  if (site !== undefined && site !== 'same-origin') return false;
   const origin = c.req.header('origin');
-  return site !== 'same-origin' && !!origin && origin !== new URL(c.req.url).origin;
+  if (origin !== undefined) return origin === (publicOrigin || new URL(c.req.url).origin);
+  // A plain browser form cannot set a custom header. A cross-origin script
+  // would need a successful CORS preflight, which this app does not grant.
+  return site === 'same-origin' || c.req.header('x-pustakaku-client') === '1';
 }
 const sessionCookie = c => ({ path: '/', httpOnly: true, sameSite: 'Lax', secure: new URL(c.req.url).protocol === 'https:' });
 
 export function createApp(store = makeStore(), env = process.env) {
   const app = new Hono();
+  const publicOrigin = env.PUBLIC_ORIGIN;
+  if (publicOrigin !== undefined && (!/^https?:\/\//.test(publicOrigin) || new URL(publicOrigin).origin !== publicOrigin)) {
+    throw new Error('PUBLIC_ORIGIN must be an exact HTTP(S) origin without a trailing slash');
+  }
   app.onError((e, c) => c.json({ ok: false, error: 'storage error' }, 500));
+  // Register before all routes, including login/install and circulation.
+  // SameSite=Lax cookies still accompany same-site, cross-origin form posts.
+  app.use('*', async (c, next) => {
+    if (c.req.method === 'POST' && !trustedPost(c, publicOrigin)) {
+      return c.text('Forbidden', 403, { 'Cache-Control': 'no-store' });
+    }
+    await next();
+  });
   const sign = (secret, v) => createHmac('sha256', secret).update(v).digest('hex');
   const matchesSignature = (sig, expect) => typeof sig === 'string' && /^[a-f0-9]{64}$/.test(sig) && timingSafeEqual(Buffer.from(sig), Buffer.from(expect));
   // Retain legacy sessions on upgrade until the first epoch rotation.
@@ -112,7 +125,6 @@ export function createApp(store = makeStore(), env = process.env) {
   app.get('/logout', c => c.text('Gunakan POST untuk keluar.', 405, { Allow: 'POST' }));
   app.post('/logout', async c => {
     c.header('Cache-Control', 'no-store');
-    if (isCrossOrigin(c)) return c.text('Forbidden', 403);
     for (let attempt = 0; attempt < 3; attempt++) {
       const { cfg, user, fence } = await sessionSnapshot(c);
       if (user) {
@@ -193,7 +205,6 @@ export function createApp(store = makeStore(), env = process.env) {
     return saveConfig(c, fields, g);
   });
   app.post('/pengaturan/tema', async c => {
-    if (isCrossOrigin(c)) return c.text('Forbidden', 403);
     const g = await guard(c); if (g.redirect) return g.redirect;
     const f = await c.req.parseBody({ all: true }).catch(() => null);
     const theme = THEMES.find(theme => theme.id === f?.theme);

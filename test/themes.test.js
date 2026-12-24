@@ -97,7 +97,7 @@ test('browser mode reuses pk-theme, tolerates unavailable storage and never chan
 });
 
 const installFields = { libraryName: 'Pustaka <Uji>', profile: 'school', username: 'theme-admin', password: 'test-password', password2: 'test-password', adminName: 'Petugas <P>', email: 'halo@example.invalid' };
-const form = values => ({ method: 'POST', body: new URLSearchParams(values) });
+const form = values => ({ method: 'POST', headers: { origin: 'http://localhost' }, body: new URLSearchParams(values) });
 const cookieFrom = response => response.headers.get('set-cookie').split(';')[0];
 const withCookie = (cookie, { headers, ...options } = {}) => ({ ...options, headers: { ...headers, cookie } });
 const bookId = '00000000-0000-4000-8000-000000000001';
@@ -129,7 +129,7 @@ for (const [label, themeId] of [...THEMES.map(theme => [theme.id, theme.id]), ['
       data.members.push(member, { ...member, id: secondMemberId, code: 'RHS-002' });
       const loan = { id: loanId, recordId: bookId, copyNumber: 2, memberId, loanedAt: storedDate, dueAt: '2025-10-15T00:00:00.000Z', returnedAt: null };
       data.loans.push(loan, { ...loan, id: secondLoanId, memberId: secondMemberId, copyNumber: 3 });
-      const restored = await app.request('/api/restore', { method: 'POST', headers: { ...auth.headers, 'content-type': 'application/json' }, body: JSON.stringify({ data }) });
+      const restored = await app.request('/api/restore', { method: 'POST', headers: { ...auth.headers, origin: 'http://localhost', 'content-type': 'application/json' }, body: JSON.stringify({ data }) });
       expect(restored.status).toBe(200);
       const reopened = new FileStore(dir);
       const request = createApp(reopened, {}).request;

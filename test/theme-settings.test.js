@@ -9,9 +9,10 @@ import { INSTALL_DEMO } from '../src/demo-record.js';
 import { FileStore, hashPw } from '../src/store.js';
 
 const credentials = { username: 'admin', password: 'test-password' };
-const post = (fields, cookie, headers) => ({ method: 'POST', body: new URLSearchParams(fields), headers: { ...(cookie && { cookie }), ...headers } });
+const origin = 'http://localhost';
+const post = (fields, cookie, headers) => ({ method: 'POST', body: new URLSearchParams(fields), headers: { origin, ...(cookie && { cookie }), ...headers } });
 const auth = cookie => ({ headers: { cookie } });
-const json = (body, cookie) => ({ method: 'POST', body: JSON.stringify(body), headers: { cookie, 'content-type': 'application/json' } });
+const json = (body, cookie) => ({ method: 'POST', body: JSON.stringify(body), headers: { origin, cookie, 'content-type': 'application/json' } });
 const book = (title, year, classification, copies) => ({ id: randomUUID(), title, author: 'Tim Perpustakaan', kind: 'book', year, classification, copies });
 
 async function fixture(fn, legacy = false) {
@@ -153,11 +154,11 @@ for (const theme of ['lontar', 'arunika']) {
 }
 
 for (const [path, makePost, reader] of [
-  ['/api/books/import', cookie => ({ method: 'POST', headers: { cookie, 'content-type': 'text/csv' }, body: 'judul,pengarang\nBuku Terlambat,Penulis' }), 'text'],
+  ['/api/books/import', cookie => ({ method: 'POST', headers: { origin, cookie, 'content-type': 'text/csv' }, body: 'judul,pengarang\nBuku Terlambat,Penulis' }), 'text'],
   ['/api/books/import?redirect=1', cookie => {
     const body = new FormData();
     body.set('file', new File(['judul,pengarang\nBuku Terlambat,Penulis'], 'koleksi.csv', { type: 'text/csv' }));
-    return { method: 'POST', headers: { cookie }, body };
+    return { method: 'POST', headers: { origin, cookie }, body };
   }, 'formData'],
   ['/api/records', cookie => json({ title: 'Buku Terlambat', author: 'Penulis' }, cookie), 'text'],
   ['/pengaturan', cookie => post({ libraryName: 'Nama Terlambat' }, cookie), 'arrayBuffer'],
@@ -206,7 +207,7 @@ for (const redirect of [false, true]) {
       return result;
     };
     const path = '/api/books/import' + (redirect ? '?redirect=1' : '');
-    const response = await app.request(path, { method: 'POST', headers: { cookie, 'content-type': 'text/csv' }, body: csv });
+    const response = await app.request(path, { method: 'POST', headers: { origin, cookie, 'content-type': 'text/csv' }, body: csv });
     expect(response.status).toBe(409);
     const inserted = IMPORT_CHUNK_SIZE - 1;
     if (redirect) {
