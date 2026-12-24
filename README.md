@@ -27,7 +27,7 @@ sample set is available from **Koleksi**. Imported metadata is searchable and in
 No Bun-only APIs in core.
 Test: `bun test`. Distribution: `scripts/make-dist.sh` (source+lockfile zip for hPanel; deps installed by host build).
 Architecture decisions are documented in [`docs/adr/`](docs/adr/). Every PR that makes or changes an architecture decision must add or update the relevant ADR in the same PR; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
-UI: [Arena Option B](docs/adr/0008-arena-b-ui.md) — cream/deep-green, server-rendered, and no external assets. The landing shows real collection totals and visiting information. Guests can search `/katalog` by keyword, kind, category (classification), and availability, and sort by title or publication year. Copy codes, member identities, circulation, catalog editing, reports, and settings require staff login. Reports summarize recorded circulation; no fines are tracked.
+UI: [Lontar by default, Arunika as an alternative](docs/adr/0009-multi-theme-presentation.md) — server-rendered, with no external assets. The landing shows real collection totals and visiting information. Guests can search `/katalog` by keyword, kind, category (classification), and availability, and sort by title or publication year. Copy codes, member identities, circulation, catalog editing, reports, and settings require staff login. Reports summarize recorded circulation; no fines are tracked.
 
 ## Try circulation
 
