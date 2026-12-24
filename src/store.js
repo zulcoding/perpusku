@@ -177,9 +177,17 @@ const MARIA_MIGRATION_V1 = [
     CONSTRAINT fk_loans_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE RESTRICT,
     CONSTRAINT fk_loans_record FOREIGN KEY (record_id) REFERENCES records(id) ON DELETE RESTRICT
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-  // Pre-PR2 upgrades, each guarded by an information_schema probe in code:
-  'records-add-missing-columns', 'loans-active-copy-plain', 'loans-add-active-check', 'loans-add-unique-one-active',
-  'loans-add-fk-member', 'loans-add-fk-record',
+  // Pre-PR2 upgrades, each guarded by an information_schema probe in code.
+  // The checksum binds these actual ALTER statements, not labels.
+  'ALTER TABLE records ADD COLUMN <publisher|publication_year|isbn|classification|copies|document_url> <definition>',
+  'ALTER TABLE loans ADD COLUMN active_copy INT UNSIGNED NULL',
+  'ALTER TABLE loans MODIFY COLUMN active_copy INT UNSIGNED NULL',
+  'UPDATE loans SET active_copy = IF(returned_at IS NULL, copy_number, NULL) WHERE NOT (active_copy <=> IF(returned_at IS NULL, copy_number, NULL))',
+  `ALTER TABLE loans ADD CONSTRAINT loans_active_copy_consistent
+          CHECK ((returned_at IS NULL AND active_copy IS NOT NULL AND active_copy = copy_number) OR (returned_at IS NOT NULL AND active_copy IS NULL))`,
+  'ALTER TABLE loans ADD UNIQUE KEY one_active_loan_per_copy (record_id, active_copy)',
+  'ALTER TABLE loans ADD CONSTRAINT fk_loans_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE RESTRICT',
+  'ALTER TABLE loans ADD CONSTRAINT fk_loans_record FOREIGN KEY (record_id) REFERENCES records(id) ON DELETE RESTRICT',
 ];
 const mariaMigrationChecksum = createHash('sha256').update(MARIA_MIGRATION_V1.join('\n')).digest('hex');
 
@@ -208,10 +216,23 @@ async function migrateMariaDb(pool) {
       const active = loanColumns.find(c => c.Field === 'active_copy');
       if (!active) {
         await conn.query('ALTER TABLE loans ADD COLUMN active_copy INT UNSIGNED NULL');
-        await conn.query('UPDATE loans SET active_copy = IF(returned_at IS NULL, copy_number, NULL)');
       } else if (/generated/i.test(active.Extra || '')) {
         await conn.query('ALTER TABLE loans MODIFY COLUMN active_copy INT UNSIGNED NULL');
       }
+      // Idempotent backfill on every migration run: a crash after the ADD
+      // COLUMN implicit-commits but before backfill must heal on restart,
+      // not wedge forever on the CHECK below. No-op once consistent.
+      await conn.query(`UPDATE loans SET active_copy = IF(returned_at IS NULL, copy_number, NULL)
+        WHERE NOT (active_copy <=> IF(returned_at IS NULL, copy_number, NULL))`);
+      const [dupes] = await conn.query(`SELECT record_id, active_copy, COUNT(*) AS n FROM loans
+        WHERE active_copy IS NOT NULL GROUP BY record_id, active_copy HAVING n > 1 LIMIT 1`);
+      if (dupes.length)
+        throw new Error(`migration refused: duplicate active loans for record ${dupes[0].record_id} copy ${dupes[0].active_copy}; resolve manually, no data changed`);
+      const [[orphans]] = await conn.query(`SELECT
+        (SELECT COUNT(*) FROM loans l LEFT JOIN members m ON m.id=l.member_id WHERE m.id IS NULL) AS memberOrphans,
+        (SELECT COUNT(*) FROM loans l LEFT JOIN records r ON r.id=l.record_id WHERE r.id IS NULL) AS recordOrphans`);
+      if (orphans.memberOrphans || orphans.recordOrphans)
+        throw new Error(`migration refused: ${orphans.memberOrphans} loan(s) reference missing members, ${orphans.recordOrphans} reference missing records; resolve manually, no data changed`);
       const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
         WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK' AND CONSTRAINT_NAME='loans_active_copy_consistent'`);
       if (!checks.length)

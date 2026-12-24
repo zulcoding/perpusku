@@ -54,7 +54,7 @@ Checkout and checkin are each a single atomic port operation: validate the confi
 Use one storage contract suite against both real databases in CI, with MariaDB pinned to `10.11`. CI must fail on connection or setup errors, not skip. Add engine-specific tests for constraints, migration failure/retry, and concurrent writes without mocking the database. PR1 starts with shared characterization against FileStore and MariaDB; SQLite joins the suite when implemented.
 
 1. Record this decision, extract the current contract, and add MariaDB CI and characterization (this PR).
-2. Harden the MariaDB adapter, schema/migrations, and transaction and concurrency tests (PR2: migration v1 + checksum, generated `active_copy`, FKs, pool cap, deadlock retry, MariaDB-specific constraint tests, circulation SQL suite wired into CI).
+2. Harden the MariaDB adapter, schema/migrations, and transaction and concurrency tests (PR2: migration v1 + checksum, `active_copy` CHECK + unique, FKs, pool cap, deadlock retry, MariaDB-specific constraint tests, circulation SQL suite wired into CI).
 3. Implement the SQLite adapter and migrations and run the same contract suite against it in CI.
 4. Add first-run backend selection and durable installation metadata with fail-closed startup.
 5. Add versioned export/import and a maintenance-mode migration path with verification and rollback.

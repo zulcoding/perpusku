@@ -130,9 +130,9 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${sqlTestName} (TEST_M
   if (!sqlUrl?.trim()) throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database');
   const mysql = (await import('mysql2/promise')).default;
   const conn = await mysql.createConnection(sqlUrl);
+  const [tables] = await conn.query('SHOW TABLES');
+  if (tables.length) { await conn.end().catch(() => {}); throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database'); }
   try {
-    const [tables] = await conn.query('SHOW TABLES');
-    expect(tables, 'TEST_MARIADB_URL must point to a dedicated, empty, disposable database').toEqual([]);
     const stores = [];
     try {
       await characterizeStore(() => {

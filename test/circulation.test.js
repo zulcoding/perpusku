@@ -584,9 +584,9 @@ async function withSql(fn) {
   const open = () => { const store = makeStore({ DATABASE_URL: sqlTestUrl }); stores.push(store); return store; };
   const mysql = (await import('mysql2/promise')).default;
   const conn = await mysql.createConnection(sqlTestUrl);
+  const [tables] = await conn.query('SHOW TABLES');
+  if (tables.length) { await conn.end().catch(() => {}); throw new Error('use a dedicated empty DB'); }
   try {
-    const [tables] = await conn.query('SHOW TABLES');
-    expect(tables, 'use a dedicated empty DB').toEqual([]);
     try { await fn(open(), open); }
     finally {
       await Promise.allSettled(stores.map(store => store.pool?.end()));
