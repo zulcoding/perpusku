@@ -41,7 +41,8 @@ export function catalogView(items, query, staff) {
   const isbnSearch = /^\d+X?$/.test(isbnNeedle);
   const matchesText = b => !needle || [b.title, b.author, b.publisher, b.isbn, b.classification].join(' ').toLocaleLowerCase('id').includes(needle)
     || (isbnSearch && isbnCode(b.isbn).includes(isbnNeedle));
-  const kind = query.kind || '';
+  // A staff-only filter may survive sign-out in a bookmarked URL.
+  const kind = !staff && query.kind === demoKind ? '' : query.kind || '';
   const category = query.kategori || '';
   const newest = query.sort === 'terbaru';
   const inStock = query.tersedia === '1';
@@ -69,11 +70,11 @@ export function landingPage(cfg, profileLabel, items, memberCount) {
     <div class="hero-art" aria-hidden="true"><svg viewBox="0 0 320 248" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="166" cy="112" r="88" fill="#287048"/><path d="M66 192h199M86 204h158M74 51h14m-7-7v14m163 22h16m-8-8v16m-21-55h9m-4.5-4.5v9" stroke="#f5d28b" stroke-width="2.2" stroke-linecap="round"/><rect x="95" y="72" width="36" height="115" rx="7" fill="#dcece1"/><path d="M106 90h14m-14 8h14m-14 72h14" stroke="#417254" stroke-width="2" stroke-linecap="round"/><rect x="138" y="55" width="40" height="132" rx="7" fill="#f5d28b"/><path d="M149 75h18m-18 8h18m-18 83h18" stroke="#8c6031" stroke-width="2" stroke-linecap="round"/><g transform="rotate(-16 198 187)"><rect x="193" y="78" width="34" height="108" rx="7" fill="#8cbda1"/><path d="M203 97h14m-14 8h14m-14 61h14" stroke="#27543b" stroke-width="2" stroke-linecap="round"/></g><circle cx="70" cy="131" r="3" fill="#a9c8b0"/><circle cx="257" cy="131" r="3" fill="#a9c8b0"/></svg></div></section>
     <section class="landing-stats" aria-label="Statistik perpustakaan">${statCards(stats)}</section>
     <section class="public-section" aria-labelledby="featured-title"><div class="section-head"><div><p class="eyebrow">Jelajahi bacaan</p><h2 id="featured-title">Koleksi Pilihan</h2></div><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>${featured.length ? bookGrid(featured) : '<p class="card empty-state">Belum ada koleksi untuk ditampilkan.</p>'}</section>
-    <section aria-labelledby="visit-title"><div class="section-head"><div><p class="eyebrow">Informasi Pengunjung</p><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div></div>${facts.length ? `<div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><span class="stat-icon">${icon(symbol)}</span><h3>${label}</h3><p>${esc(value)}</p></article>`).join('')}</div>` : '<p class="text2">Informasi kunjungan belum tersedia.</p>'}</section></main>${publicFooter(cfg)}`);
+    <section aria-labelledby="visit-title"><div class="section-head"><div><p class="eyebrow">Informasi Pengunjung</p><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div></div>${facts.length ? `<div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><span class="stat-icon">${icon(symbol)}</span><h3>${label}</h3><p>${esc(value)}</p></article>`).join('')}</div>` : '<p class="text2">Informasi kunjungan belum tersedia.</p>'}</section></main>${publicFooter(cfg)}`, cfg.theme);
 }
 
 export function publicCatalog(cfg, content) {
-  return shell('Katalog', `${publicHeader(cfg, '/katalog')}<main class="wrap content" id="content"><p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>${content}</main>${publicFooter(cfg)}`);
+  return shell('Katalog', `${publicHeader(cfg, '/katalog')}<main class="wrap content" id="content"><p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>${content}</main>${publicFooter(cfg)}`, cfg.theme);
 }
 
 export const addBookPanel = `<details class="card member-add"><summary>+ Tambah Koleksi</summary><form method="post" action="/api/records" id="add-record" hidden>

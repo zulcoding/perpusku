@@ -13,8 +13,12 @@ function recentLoans(loans, books, people, now) {
   }).join('')}</tbody></table></div>` : '<p class="text2">Belum ada peminjaman.</p>';
 }
 
-function overdueList(loans, books, people) {
-  return loans.length ? `<ul class="overdue-list">${loans.map(l => `<li class="overdue"><div><strong>${esc(books.get(l.recordId)?.title)}</strong><small>${esc(people.get(l.memberId)?.name)} · Jatuh tempo ${dateLabel(l.dueAt)} WIB</small></div></li>`).join('')}</ul><p class="hint overdue-note">Denda belum tersedia di sistem.</p>` : '<p class="text2">Tidak ada pinjaman terlambat.</p>';
+function overdueList(loans, books, people, showIdentifiers = false) {
+  return loans.length ? `<ul class="overdue-list">${loans.map(l => {
+    const member = people.get(l.memberId);
+    const identifiers = showIdentifiers ? `<small>Kode anggota: <code>${esc(member?.code)}</code> · Eksemplar #${numberLabel(l.copyNumber)}</small>` : '';
+    return `<li class="overdue"><div><strong>${esc(books.get(l.recordId)?.title)}</strong><small>${esc(member?.name)} · Jatuh tempo ${dateLabel(l.dueAt)} WIB</small>${identifiers}</div></li>`;
+  }).join('')}</ul><p class="hint overdue-note">Denda belum tersedia di sistem.</p>` : '<p class="text2">Tidak ada pinjaman terlambat.</p>';
 }
 
 export function dashboardView(snapshot, greetingName, now = new Date().toISOString()) {
@@ -38,5 +42,5 @@ export function reportsView(snapshot, libraryName, now = new Date().toISOString(
   const overdue = active.filter(l => l.dueAt < now).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
   const stats = [['scan', loans.length, 'Total Peminjaman'], ['check', loans.length - active.length, 'Dikembalikan'], ['book', active.length, 'Pinjaman Aktif'], ['alert', overdue.length, 'Terlambat']];
   return `<h2 class="print-only">${esc(libraryName)}</h2><div class="page-intro"><div><h2>Rekap Sirkulasi</h2><p>Seluruh riwayat dan status pinjaman per ${dateLabel(now)} WIB.</p></div><div class="action-row print-actions"><button class="btn ghost" onclick="window.print()">Cetak</button><a class="btn primary" href="/api/backup">${icon('download')} Cadangkan</a></div></div>
-    ${statCards(stats)}<section class="card"><div class="section-head"><h3>Daftar Buku Terlambat</h3></div>${overdueList(overdue, books, people)}</section>`;
+    ${statCards(stats)}<section class="card"><div class="section-head"><h3>Daftar Buku Terlambat</h3></div>${overdueList(overdue, books, people, true)}</section>`;
 }

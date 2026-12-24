@@ -1,4 +1,5 @@
-import { CSS } from './ui-css.js';
+import { cssForTheme } from './ui-css.js';
+import { resolveTheme } from './themes/index.js';
 
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dayFormat = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeZone: 'Asia/Jakarta' });
@@ -29,9 +30,13 @@ const ICONS = {
 };
 export const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
-const THEME_JS = `<script>try{document.documentElement.dataset.theme=localStorage.getItem('pk-theme')||'light'}catch{}function pkTheme(){const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;try{localStorage.setItem('pk-theme',t)}catch{}}</script>`;
+// Keep the existing browser preference key separate from the installation theme.
+const COLOR_MODE_JS = `<script>try{if(localStorage.getItem('pk-theme')==='dark')document.documentElement.dataset.colorMode='dark'}catch{}function pkTheme(){const root=document.documentElement;const t=root.dataset.colorMode==='dark'?'light':'dark';root.dataset.colorMode=t;try{localStorage.setItem('pk-theme',t)}catch{}}</script>`;
 export const themeButton = `<button type="button" class="ghost theme-button" onclick="pkTheme()" aria-label="Ganti tema">${icon('sun')}</button>`;
-export const shell = (title, body) => `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#14532d"><title>${esc(title)} — PustakaKu</title><style>${CSS}</style>${THEME_JS}</head><body>${body}</body></html>`;
+export function shell(title, body, themeId) {
+  const theme = resolveTheme(themeId);
+  return `<!doctype html><html lang="id" data-theme="${theme.id}" data-color-mode="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="${theme.themeColor}"><title>${esc(title)} — PustakaKu</title><style>${cssForTheme(theme)}</style>${COLOR_MODE_JS}</head><body>${body}</body></html>`;
+}
 
 const STAFF_NAV = [
   ['/', 'Ringkasan', 'dashboard'], ['/katalog', 'Koleksi', 'book'], ['/anggota', 'Anggota', 'users'],
@@ -51,7 +56,7 @@ export function publicHeader(cfg, active) {
 export function staffLayout(cfg, user, active, title, subtitle, content, profileLabel, profileLocked) {
   const display = cfg.adminName || user;
   return shell(title, `${skipLink}<header class="site-header staff-header"><div class="wrap header-row">${brand(cfg.libraryName)}<div class="staff-account"><span class="avatar" aria-hidden="true">${esc(initials(display))}</span><span><strong>${esc(display)}</strong><small>${esc(cfg.adminRole || 'Admin Perpustakaan')}</small></span>${themeButton}</div>${menuToggle}<nav id="site-nav" class="site-nav staff-tabs" aria-label="Navigasi petugas">${STAFF_NAV.map(link => navLink(link, active)).join('')}</nav></div></header>${MENU_JS}
-    <main class="wrap content" id="content"><div class="topbar"><div><p class="eyebrow">Ruang Petugas</p><h1>${esc(title)}</h1><p class="page-subtitle">${esc(subtitle)}</p></div><span class="badge" title="${esc(profileLocked)}">${esc(profileLabel)} · terkunci</span></div>${content}</main>`);
+    <main class="wrap content" id="content"><div class="topbar"><div><p class="eyebrow">Ruang Petugas</p><h1>${esc(title)}</h1><p class="page-subtitle">${esc(subtitle)}</p></div><span class="badge" title="${esc(profileLocked)}">${esc(profileLabel)} · terkunci</span></div>${content}</main>`, cfg.theme);
 }
 
 export const publicFooter = cfg => `<footer class="wrap public-footer"><strong>${esc(cfg.libraryName)}</strong><span>Didukung oleh PustakaKu · Sistem informasi perpustakaan</span></footer>`;
