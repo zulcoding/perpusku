@@ -3,6 +3,7 @@
 # Datadir lives on workspace disk (.tmp/), never /tmp (512M tmpfs filled by ~113MiB/run).
 # Usage: MARIADB_HOME=/path/to/mariadb scripts/test-mariadb-local.sh [bun test args...]
 set -euo pipefail
+unset CDPATH
 cd "$(dirname "$0")/.."
 
 BIN="${MARIADB_HOME:+$MARIADB_HOME/bin/}"
