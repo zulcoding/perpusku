@@ -31,11 +31,11 @@ async function characterizeStore(open) {
   const { gen } = await store.getConfigSnapshot();
   await store.updateConfigFields({ address: 'Jl. Uji' }, gen, config.profile);
   const fence = { gen, sessionEpoch: config.sessionEpoch };
-  const fields = { title: 'Dua Eksemplar', author: 'Penulis', kind: 'book', copies: 2 };
+  const fields = { title: 'Dua Eksemplar', author: 'Penulis', kind: 'book', copies: 2, documentUrl: 'https://example.org/dua.pdf' };
   const record = await store.addRecord(fields, fence);
   expect(record).toEqual({ ...fields, id: record.id });
   expect(typeof record.id).toBe('string');
-  const importFields = { title: 'Buku Impor', author: 'Tim', kind: 'book', copies: 1 };
+  const importFields = { title: 'Buku Impor', author: 'Tim', kind: 'book', copies: 1, documentUrl: 'https://example.org/impor.pdf' };
   expect(await store.importRecords([{ ...fields, _row: 2 }, { ...importFields, _row: 3 }], fence))
     .toEqual({ inserted: 1, skipped: [{ row: 2, reason: 'duplikat ISBN atau judul/pengarang' }] });
 

@@ -65,7 +65,7 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
       if (camBtn && scan) {
         const box = document.getElementById('camera-box'), video = document.getElementById('camera-video');
         const status = document.getElementById('camera-status'), stopBtn = document.getElementById('camera-stop');
-        let stream = null, timer = null, done = false;
+        let stream = null, timer = null, done = false, generation = 0;
         const checksumOk = (format, value) => {
           if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\d+$/.test(value)) return true;
           const digits = [...value].map(Number), check = digits.pop();
@@ -74,29 +74,36 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
           return (10 - (sum % 10)) % 10 === check;
         };
         const stopCamera = () => {
+          generation++; done = true;
           if (timer) clearInterval(timer); timer = null;
           if (stream) stream.getTracks().forEach(track => track.stop()); stream = null;
-          video.srcObject = null; box.hidden = true;
+          video.srcObject = null; box.hidden = true; camBtn.disabled = false;
         };
         stopBtn.addEventListener('click', stopCamera);
         addEventListener('pagehide', stopCamera);
         camBtn.addEventListener('click', async () => {
+          if (camBtn.disabled) return;
+          camBtn.disabled = true;
+          const gen = ++generation;
           box.hidden = false; done = false;
-          if (!isSecureContext) { status.textContent = 'Scan kamera butuh HTTPS atau localhost. Pakai pemindai USB atau ketik kode.'; return; }
+          if (!isSecureContext) { status.textContent = 'Scan kamera butuh HTTPS atau localhost. Pakai pemindai USB atau ketik kode.'; camBtn.disabled = false; return; }
           if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
-            status.textContent = 'Browser ini belum mendukung scan kamera (coba Chrome Android). Pakai pemindai USB atau ketik kode.'; return;
+            status.textContent = 'Browser ini belum mendukung scan kamera (coba Chrome Android). Pakai pemindai USB atau ketik kode.'; camBtn.disabled = false; return;
           }
           try {
             const wanted = ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a'];
             const supported = await BarcodeDetector.getSupportedFormats();
             const formats = wanted.filter(format => supported.includes(format));
-            if (!formats.length) { status.textContent = 'Format QR/barcode tidak didukung browser ini. Pakai pemindai USB atau ketik kode.'; return; }
+            if (!formats.length) { status.textContent = 'Format QR/barcode tidak didukung browser ini. Pakai pemindai USB atau ketik kode.'; camBtn.disabled = false; return; }
             const detector = new BarcodeDetector({ formats });
-            stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+            const pending = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+            if (gen !== generation) { pending.getTracks().forEach(track => track.stop()); return; }
+            stream = pending;
             video.srcObject = stream; await video.play();
+            if (gen !== generation) return;
             status.textContent = 'Arahkan kamera ke QR atau barcode.';
             timer = setInterval(async () => {
-              if (done || video.readyState < 2) return;
+              if (done || gen !== generation || video.readyState < 2) return;
               try {
                 const found = await detector.detect(video);
                 const hit = found.find(code => code.rawValue?.trim() && checksumOk(code.format, code.rawValue.trim()));
@@ -108,6 +115,7 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
               } catch { /* frame belum terbaca, lanjut */ }
             }, 250);
           } catch (error) {
+            if (gen !== generation) return;
             stopCamera(); box.hidden = false;
             status.textContent = error?.name === 'NotAllowedError'
               ? 'Izin kamera ditolak. Izinkan kamera di browser, atau pakai pemindai USB / ketik kode.'

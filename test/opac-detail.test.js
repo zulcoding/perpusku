@@ -110,5 +110,8 @@ test('circulation scan box offers camera scan with honest fallbacks and no auto-
   expect(html).toContain('Izin kamera ditolak');
   expect(html).toContain('butuh HTTPS');
   expect(html).toContain('action="/sirkulasi/pindai"');
+  expect(html).toContain('generation');
+  expect(html).toContain('camBtn.disabled = true');
+  expect(html).toContain('pending.getTracks()');
   expect(html).not.toContain('Konfirmasi Pengembalian</button> <a');
 }));

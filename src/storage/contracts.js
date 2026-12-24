@@ -3,7 +3,7 @@
 /** @typedef {{ gen: number, sessionEpoch: string|undefined }} SessionFence */
 /** @typedef {SessionFence | number} WriteFence */
 /** @typedef {StoreConfig & { installed: true, profile: LibraryProfile, libraryName: string, appSecret: string }} InstalledConfig */
-/** @typedef {{ title: string, author: string, kind: string, publisher?: string|null, year?: number|null, isbn?: string|null, classification?: string|null, copies?: number }} RecordFields */
+/** @typedef {{ title: string, author: string, kind: string, publisher?: string|null, year?: number|null, isbn?: string|null, classification?: string|null, copies?: number, documentUrl?: string|null }} RecordFields */
 /** @typedef {RecordFields & { copies: number }} ImportRecordFields */
 /** @typedef {{ title: string, author: string, kind: string }} DemoRecord */
 /** @typedef {RecordFields & { id: string }} CatalogRecord */
