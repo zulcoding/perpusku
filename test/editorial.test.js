@@ -30,6 +30,7 @@ async function htmlAt(app, path, options) {
 test('editorial empty landing keeps search, a blank shelf and honest counts', () => fixture(async app => {
   const landing = await htmlAt(app, '/');
   expect(landing).toContain('data-landing="editorial"');
+  expect(landing).toContain('class="logo editorial-wordmark" href="/">Pustaka<span>Ku</span></a>');
   expect(landing).toContain('<p class="eyebrow">Perpustakaan &lt;Klasik&gt;</p>');
   expect(landing).toContain('<strong>0 judul</strong>');
   expect(landing).toContain('<b>0</b><span>eksemplar tersedia</span>');
@@ -66,6 +67,33 @@ test('editorial shelf escapes and shortens featured titles and chips use real ca
   expect(filtered).toContain('1 dari 2 judul');
   expect(filtered).toContain('value="398.2 / Cerita &amp; &lt;Daerah&gt;" selected');
   expect(await htmlAt(app, '/katalog?q=TidakAda')).toContain('Tidak ada buku yang cocok.');
+}));
+
+test('editorial DDC labels and badges leave exact catalog classifications intact', () => fixture(async (app, store) => {
+  const records = [
+    ['Dongeng Daerah', '398.209598', 'Sosial', '398.2'],
+    ['Sejarah Indonesia', '959.8', 'Sejarah', '959.8'],
+    ['Dasar Pemrograman', '005.133', 'Umum', '005.1'],
+    ['Ilmu Alam', '500', 'Sains', '500'],
+    ['Novel Indonesia', '899.221', 'Sastra', '899.2'],
+  ];
+  for (const [title, classification] of [...records, ['Novel Lain', '899.221'], ['Fiksi Amerika', '813']]) {
+    await store.addRecord({ title, author: 'Penulis', classification, kind: 'book', year: classification === '813' ? 1999 : 2020 });
+  }
+  const landing = await htmlAt(app, '/');
+  for (const [title, code, label, badge] of records) {
+    const path = `/katalog?kategori=${code}`;
+    expect(landing).toContain(`<a href="${path}" title="DDC ${code}">${label}</a>`);
+    expect(landing).toContain(`<span class="badge">${badge}</span>`);
+    const catalog = await htmlAt(app, path);
+    expect(catalog).toContain(`value="${code}" selected`);
+    expect(catalog).toContain(`<h3>${title}</h3>`);
+    expect(catalog).toContain(`<span class="badge">${code}</span>`);
+    expect(catalog).toContain(code === '899.221' ? '2 dari 7 judul' : '1 dari 7 judul');
+  }
+  expect(landing).not.toContain('/katalog?kategori=813');
+  expect(landing).not.toMatch(/<span class="badge">(?:398\.209598|005\.133|899\.221)<\/span>/);
+  expect(await htmlAt(app, '/katalog?kategori=398.209598&q=398.209598')).toContain('1 dari 7 judul');
 }));
 
 test('editorial login renders an accessible 401 without echoing credentials, then successful login still opens staff', () => fixture(async app => {

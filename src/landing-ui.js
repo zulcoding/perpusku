@@ -59,13 +59,31 @@ function editorialShelf(featured, available, hours) {
   </div>`;
 }
 
+const ddcClasses = ['Umum', 'Filsafat', 'Agama', 'Sosial', 'Bahasa', 'Sains', 'Teknologi', 'Seni', 'Sastra', 'Sejarah'];
+const ddcCode = value => /^(\d{3})(?:\.(\d)\d*)?$/.exec(value.trim());
+function shortDdc(value) {
+  const code = ddcCode(value);
+  if (!code) return value;
+  const [, whole, decimal] = code;
+  // Keep the DDC prefix, including leading zeros, rather than rounding the code.
+  return decimal === undefined ? whole : `${whole}.${decimal}`;
+}
+
 function categoryChips(items) {
   const counts = new Map();
   for (const { record: { classification } } of items) {
     if (classification?.trim()) counts.set(classification, (counts.get(classification) ?? 0) + 1);
   }
-  const categories = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b, 'id')).slice(0, 5);
-  return categories.length ? `<div class="chips editorial-chips" aria-label="Kategori koleksi">${categories.map(category => `<a href="/katalog?${esc(new URLSearchParams({ kategori: category }))}">${esc(category)}</a>`).join('')}</div>` : '';
+  const categories = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b, 'id'));
+  const chips = new Map();
+  for (const category of categories) {
+    const code = ddcCode(category);
+    const label = code ? ddcClasses[code[1][0]] : category;
+    // Represent each visible class by its most common exact catalog category.
+    if (!chips.has(label)) chips.set(label, `<a href="/katalog?${esc(new URLSearchParams({ kategori: category }))}"${code ? ` title="DDC ${esc(category)}"` : ''}>${esc(label)}</a>`);
+    if (chips.size === 5) break;
+  }
+  return chips.size ? `<div class="chips editorial-chips" aria-label="Kategori koleksi">${[...chips.values()].join('')}</div>` : '';
 }
 
 function editorialLanding({ title, items, featured, stats, facts, hours }) {
@@ -77,7 +95,7 @@ function editorialLanding({ title, items, featured, stats, facts, hours }) {
     </section>
     <section class="editorial-stats" aria-label="Statistik perpustakaan">${stats.map(([, value, label]) => `<div class="stat"><div class="num">${numberLabel(value)}</div><div class="lbl">${label}</div></div>`).join('')}</section>
     <section class="editorial-featured" aria-labelledby="featured-title"><div class="section-head"><div><p class="eyebrow">Dari rak kami</p><h2 id="featured-title">Koleksi Pilihan</h2></div><a class="section-link" href="/katalog">Lihat semua koleksi ${icon('arrow')}</a></div>
-      ${featured.length ? bookGrid(featured) : `<div class="card empty-state">${icon('book')}<h3>Belum ada koleksi untuk ditampilkan.</h3><p>Judul pilihan akan muncul di sini saat katalog mulai terisi.</p></div>`}
+      ${featured.length ? bookGrid(featured, { classificationLabel: shortDdc }) : `<div class="card empty-state">${icon('book')}<h3>Belum ada koleksi untuk ditampilkan.</h3><p>Judul pilihan akan muncul di sini saat katalog mulai terisi.</p></div>`}
     </section>
     ${facts.length ? `<section class="editorial-visit" aria-labelledby="visit-title"><div class="section-head"><h2 id="visit-title">Rencanakan kunjungan Anda</h2></div><div class="landing-facts">${facts.map(([label, value, symbol]) => `<article class="card"><h3>${icon(symbol)} ${label}</h3><p>${esc(value)}</p></article>`).join('')}</div></section>` : ''}
   </main>`;

@@ -25,13 +25,13 @@ export function catalogSnapshot({ records, loans }) {
   });
 }
 
-function bookCard({ record: b, active, copies, available }, staff) {
+function bookCard({ record: b, active, copies, available }, staff, classificationLabel) {
   const tone = (b.title.codePointAt(0) || 0) % 4;
   return `<article class="card book-card"><div class="book-top"><span class="cover tone-${tone}" aria-hidden="true">${esc(initials(b.title))}</span><div class="book-title"><h3>${esc(b.title)}</h3><p>${esc(b.author)}</p></div></div>
-    <div class="book-meta"><span class="badge">${esc(b.kind === demoKind ? kindLabel(b.kind) : b.classification || kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
+    <div class="book-meta"><span class="badge">${esc(b.kind !== demoKind && b.classification ? classificationLabel(b.classification) : kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
     ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
-export const bookGrid = (items, staff = false) => `<div class="bookgrid">${items.map(item => bookCard(item, staff)).join('')}</div>`;
+export const bookGrid = (items, { staff = false, classificationLabel = value => value } = {}) => `<div class="bookgrid">${items.map(item => bookCard(item, staff, classificationLabel)).join('')}</div>`;
 export const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
 
 export function catalogView(items, query, staff) {
@@ -58,7 +58,7 @@ export function catalogView(items, query, staff) {
     <div><label for="catalog-sort">Urutkan</label><select id="catalog-sort" name="sort"><option value="judul">Judul (A–Z)</option><option value="terbaru"${newest ? ' selected' : ''}>Terbaru (tahun terbit)</option></select></div>
     <label class="stock-toggle"><input name="tersedia" type="checkbox" value="1"${inStock ? ' checked' : ''}> Hanya tersedia</label><div class="action-row filter-actions"><button class="primary">Terapkan</button>${q || kind || category || newest || inStock ? '<a class="btn ghost" href="/katalog">Atur ulang</a>' : ''}</div></form>
     <p class="results-count">${numberLabel(matches.length)} dari ${numberLabel(items.length)} judul</p>
-    ${matches.length ? bookGrid(matches, staff) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
+    ${matches.length ? bookGrid(matches, { staff }) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
 }
 
 export function publicCatalog(cfg, content) {
