@@ -93,6 +93,7 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
           try {
             const wanted = ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a'];
             const supported = await BarcodeDetector.getSupportedFormats();
+            if (gen !== generation) return;
             const formats = wanted.filter(format => supported.includes(format));
             if (!formats.length) { status.textContent = 'Format QR/barcode tidak didukung browser ini. Pakai pemindai USB atau ketik kode.'; camBtn.disabled = false; return; }
             const detector = new BarcodeDetector({ formats });
@@ -102,17 +103,21 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
             video.srcObject = stream; await video.play();
             if (gen !== generation) return;
             status.textContent = 'Arahkan kamera ke QR atau barcode.';
+            let detecting = false;
             timer = setInterval(async () => {
-              if (done || gen !== generation || video.readyState < 2) return;
+              if (done || detecting || gen !== generation || video.readyState < 2) return;
+              detecting = true;
               try {
                 const found = await detector.detect(video);
+                // Stop/close during detect wins: never submit after close.
+                if (done || gen !== generation) return;
                 const hit = found.find(code => code.rawValue?.trim() && checksumOk(code.format, code.rawValue.trim()));
                 if (!hit) return;
                 done = true;
                 scan.value = hit.rawValue.trim().slice(0, scan.maxLength > 0 ? scan.maxLength : 96);
                 stopCamera();
                 scan.form.requestSubmit();
-              } catch { /* frame belum terbaca, lanjut */ }
+              } catch { /* frame belum terbaca, lanjut */ } finally { detecting = false; }
             }, 250);
           } catch (error) {
             if (gen !== generation) return;
