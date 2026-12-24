@@ -20,3 +20,4 @@ Minor implementation details do not require an ADR. A decision does when it chan
 - [ADR-0004: Administrative catalog import and explicit sample data](0004-book-import-and-sample-data.md)
 - [ADR-0005: Lightweight GitHub Actions CI for Bun and Node compatibility](0005-github-actions-ci.md)
 - [ADR-0006: Copy-specific scan circulation with explicit confirmation](0006-copy-specific-scan-circulation.md)
+- [ADR-0007: One storage contract for SQLite and MariaDB](0007-dual-database-sqlite-mariadb.md)

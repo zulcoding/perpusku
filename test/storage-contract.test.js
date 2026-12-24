@@ -1,0 +1,127 @@
+import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { assertStoreContract } from '../src/storage/contracts.js';
+import { FileStore, hashPw, MySqlStore } from '../src/store.js';
+
+/** @param {import('../src/storage/contracts.js').CatalogRecord[]} records */
+const recordsById = records => [...records].sort((a, b) => a.id.localeCompare(b.id));
+
+/** @param {() => unknown} open */
+async function characterizeStore(open) {
+  const store = assertStoreContract(open());
+  expect(await store.getConfigSnapshot()).toEqual({ config: {}, gen: 0 });
+  expect(await store.circulationSnapshot()).toEqual({ records: [], members: [], loans: [], revision: null });
+
+  /** @type {import('../src/storage/contracts.js').InstalledConfig} */
+  const config = { installed: true, profile: 'school', libraryName: 'Perpustakaan Uji', appSecret: randomUUID() };
+  const passwordHash = hashPw('test-password');
+  const demo = { title: 'Contoh Buku', author: 'Tim', kind: 'book' };
+  expect(await store.install(config, 'admin', passwordHash, demo)).toBe(true);
+  expect(await store.install({ ...config, libraryName: 'Jangan Timpa' }, 'other', passwordHash, demo)).toBe(false);
+  expect(await store.getConfig()).toEqual(config);
+  expect(await store.findAdmin('admin')).toMatchObject({ username: 'admin', passwordHash });
+  expect(await store.findAdmin('other')).toBeNull();
+  const installedRecords = await store.listRecords();
+  expect(installedRecords).toMatchObject([demo]);
+  expect(typeof installedRecords[0].id).toBe('string');
+
+  const { gen } = await store.getConfigSnapshot();
+  await store.updateConfigFields({ address: 'Jl. Uji' }, gen, config.profile);
+  const instanceGen = store.generation ?? 0;
+  const fields = { title: 'Dua Eksemplar', author: 'Penulis', kind: 'book', copies: 2 };
+  const record = await store.addRecord(fields, instanceGen);
+  expect(record).toEqual({ ...fields, id: record.id });
+  expect(typeof record.id).toBe('string');
+  const importFields = { title: 'Buku Impor', author: 'Tim', kind: 'book', copies: 1 };
+  expect(await store.importRecords([{ ...fields, _row: 2 }, { ...importFields, _row: 3 }], instanceGen))
+    .toEqual({ inserted: 1, skipped: [{ row: 2, reason: 'duplikat ISBN atau judul/pengarang' }] });
+
+  const { revision } = await store.circulationSnapshot();
+  if (typeof revision !== 'string' || !revision) throw new Error('Expected an installed circulation revision');
+  const member = await store.createMember({ code: ' ag-001 ', name: ' Dewi ' }, revision);
+  expect(member).toMatchObject({ code: 'AG-001', name: 'Dewi' });
+  const request = { loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 2, copyVersion: 0 };
+  const loan = await store.checkout(request, revision);
+  expect(loan).toMatchObject({ id: request.loanId, memberId: member.id, recordId: record.id, copyNumber: 2, returnedAt: null });
+  await expect(store.checkout({ ...request, loanId: randomUUID(), copyVersion: 1 }, revision)).rejects.toMatchObject({ status: 409 });
+  expect((await store.circulationSnapshot()).loans).toEqual([loan]);
+  const returned = await store.checkin(loan.id, revision);
+  expect(typeof returned.returnedAt).toBe('string');
+  expect(returned).toEqual({ ...loan, returnedAt: returned.returnedAt });
+  // Use a fresh loan ID so this checks the stale copy version, not loan ID replay.
+  await expect(store.checkout({ ...request, loanId: randomUUID() }, revision)).rejects.toMatchObject({ status: 409 });
+
+  const reopened = assertStoreContract(open());
+  const records = recordsById(await reopened.listRecords());
+  expect(records).toHaveLength(3);
+  expect(records.find(r => r.id === record.id)).toMatchObject(record);
+  expect(records.find(r => r.title === importFields.title)).toMatchObject(importFields);
+  const snapshot = await reopened.circulationSnapshot();
+  expect({ ...snapshot, records: recordsById(snapshot.records) }).toEqual({ records, members: [member], loans: [returned], revision });
+  const backup = await reopened.exportAll();
+  expect({ ...backup, records: recordsById(backup.records) }).toEqual({ config: { ...config, address: 'Jl. Uji' }, records, members: [member], loans: [returned],
+    admins: [{ id: backup.admins[0]?.id, username: 'admin', passwordHash }] });
+  expect(typeof backup.admins[0].id).toBe('string');
+
+  const restored = { ...backup, records, config: { ...backup.config, libraryName: 'Perpustakaan Pulih' } };
+  expect((await store.getConfigSnapshot()).gen).toBe(gen);
+  await store.importAll(restored, gen);
+  const current = await store.getConfigSnapshot();
+  expect(current.gen).toBe(gen + 1);
+  expect(typeof current.config.circulationRevision).toBe('string');
+  expect(current.config.circulationRevision).not.toBe(revision);
+  await expect(store.updateConfigFields({ libraryName: 'Usang' }, gen, config.profile)).rejects.toMatchObject({ code: 'STALE' });
+  await expect(store.importAll(backup, gen)).rejects.toMatchObject({ code: 'STALE' });
+  await expect(store.addRecord(fields, instanceGen)).rejects.toMatchObject({ code: 'STALE' });
+  await expect(store.updateConfigFields({ libraryName: 'Salah profil' }, current.gen, 'small')).rejects.toMatchObject({ code: 'PROFILE_LOCKED' });
+  const afterRestore = assertStoreContract(open());
+  await expect(afterRestore.createMember({ code: 'AG-002', name: 'Usang' }, revision)).rejects.toMatchObject({ code: 'STALE' });
+  const restoredBackup = await afterRestore.exportAll();
+  expect({ ...restoredBackup, records: recordsById(restoredBackup.records) }).toEqual(restored);
+
+  await store.updateConfigFields({ profile: 'small' }, current.gen, config.profile);
+  const afterReset = await store.getConfigSnapshot();
+  expect(afterReset.gen).toBe(current.gen + 1);
+  const resetBackup = await store.exportAll();
+  expect({ ...resetBackup, records: recordsById(resetBackup.records) }).toEqual({ ...restored, config: { ...restored.config, profile: 'small' } });
+}
+
+test('storage contract checks callable port methods without opening an adapter', () => {
+  const file = new FileStore('/unused');
+  const sql = new MySqlStore('');
+  expect(assertStoreContract(file)).toBe(file);
+  expect(assertStoreContract(sql)).toBe(sql);
+  expect(() => assertStoreContract({ getConfig() {}, checkout: true })).toThrow(/missing callable methods: .*getConfigSnapshot.*checkout/);
+});
+
+test('FileStore: shared storage characterization', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pustakaku-storage-'));
+  try { await characterizeStore(() => new FileStore(dir)); }
+  finally { await rm(dir, { force: true, recursive: true }); }
+});
+
+const sqlUrl = process.env.TEST_MARIADB_URL;
+const sqlTestName = 'MySqlStore on MariaDB: shared storage characterization';
+test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${sqlTestName} (TEST_MARIADB_URL not set)` : sqlTestName, async () => {
+  if (!sqlUrl?.trim()) throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database');
+  const mysql = (await import('mysql2/promise')).default;
+  const conn = await mysql.createConnection(sqlUrl);
+  try {
+    const [tables] = await conn.query('SHOW TABLES');
+    expect(tables, 'TEST_MARIADB_URL must point to a dedicated, empty, disposable database').toEqual([]);
+    const stores = [];
+    try {
+      await characterizeStore(() => {
+        const store = new MySqlStore(sqlUrl);
+        stores.push(store);
+        return store;
+      });
+    } finally {
+      try { await Promise.all(stores.map(store => store.pool?.end())); }
+      finally { await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config'); }
+    }
+  } finally { await conn.end(); }
+}, 15000);

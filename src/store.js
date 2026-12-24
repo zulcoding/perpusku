@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID, scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { CirculationError, checkoutCopy, isActive, registerMember, returnLoan, validateCirculation } from './circulation.js';
+import { assertStoreContract } from './storage/contracts.js';
 
 export const hashPw = (pw) => { const s = randomBytes(16).toString('hex'); return `scrypt:${s}:${scryptSync(pw, s, 64).toString('hex')}`; };
 export const verifyPw = (pw, stored) => { try { const [, s, h] = stored.split(':'); const a = Buffer.from(h, 'hex'), b = scryptSync(pw, s, 64); return a.length === b.length && timingSafeEqual(a, b); } catch { return false; } };
@@ -283,4 +284,6 @@ export class MySqlStore {
     });
   }
 }
-export const makeStore = (env = process.env) => env.DATABASE_URL ? new MySqlStore(env.DATABASE_URL) : new FileStore(env.DATA_DIR || './data');
+export const makeStore = (env = process.env) => assertStoreContract(
+  env.DATABASE_URL ? new MySqlStore(env.DATABASE_URL) : new FileStore(env.DATA_DIR || './data')
+);
