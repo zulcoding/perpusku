@@ -1,5 +1,5 @@
 import { bookGrid, publicItems, searchBox, yearOrder } from './catalog-ui.js';
-import { ddcClassName, ddcClassOf, isDdcClass, shortDdc } from './ddc-ui.js';
+import { ddcClassLabel, ddcClassOf, shortDdc } from './ddc-ui.js';
 import { resolveTheme } from './themes/index.js';
 import { esc, icon, numberLabel, publicFooter, publicHeader, shell, siteFrame, statCards } from './ui.js';
 
@@ -67,13 +67,16 @@ function categoryChips(items) {
   }
   // Keep the existing chip order: each class takes the slot of its highest-ranked code.
   const ranked = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b, 'id'));
-  const categories = [...new Set(ranked.map(value => ddcClassOf(value) ?? value))].slice(0, 5);
-  const chips = categories.map(category => {
-    const isClass = isDdcClass(category);
-    const label = isClass ? ddcClassName(category) : category;
-    return `<a href="/katalog?${esc(new URLSearchParams({ kategori: category }))}"${isClass ? ` title="DDC ${category}00"` : ''}>${esc(label)}</a>`;
-  });
-  return chips.length ? `<div class="chips editorial-chips" aria-label="Kategori koleksi">${chips.join('')}</div>` : '';
+  const chips = new Map();
+  for (const category of ranked) {
+    const ddcClass = ddcClassOf(category);
+    const params = new URLSearchParams(ddcClass ? { kelas: ddcClass } : { kategori: category }).toString();
+    if (chips.has(params)) continue;
+    const label = ddcClass ? ddcClassLabel(ddcClass) : category;
+    chips.set(params, `<a href="/katalog?${esc(params)}">${esc(label)}</a>`);
+    if (chips.size === 5) break;
+  }
+  return chips.size ? `<div class="chips editorial-chips" aria-label="Kategori koleksi">${[...chips.values()].join('')}</div>` : '';
 }
 
 function editorialLanding({ title, items, featured, stats, facts, hours }) {
