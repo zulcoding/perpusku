@@ -23,7 +23,7 @@ const SEMVER = /^\d+\.\d+\.\d+$/;
 // internal palette below, never theme-controlled.
 const TEXT_PAIRS = [
   ['ink', 'bg'], ['ink', 'surface'], ['muted', 'bg'], ['muted', 'surface'],
-  ['onBrand', 'brand'], ['onHero', 'hero'], ['ink', 'brandSoft'],
+  ['onBrand', 'brand'], ['onHero', 'hero'], ['ink', 'brandSoft'], ['muted', 'brandSoft'],
 ];
 const TEXT_PAIRS_BY_MODE = {
   light: [['brand', 'bg'], ['brand', 'surface'], ['brand', 'brandSoft']],

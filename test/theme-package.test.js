@@ -9,7 +9,7 @@ const senja = () => ({
   schema: 'perpusku-theme/1', id: 'senja-pustaka', name: 'Senja Pustaka', version: '1.0.0',
   author: 'model/user label', description: 'Contoh dari dokumen desain.',
   tokens: {
-    light: { bg: '#fbf1e7', surface: '#fffaf4', ink: '#3a2118', muted: '#8a6552', border: '#efd9c4', brand: '#a3441f', onBrand: '#fff6ec', brandSoft: '#f7e0cd', accent: '#e9a13b', hero: '#8f3c1e', onHero: '#fff3e4' },
+    light: { bg: '#fbf1e7', surface: '#fffaf4', ink: '#3a2118', muted: '#7a5741', border: '#efd9c4', brand: '#a3441f', onBrand: '#fff6ec', brandSoft: '#f7e0cd', accent: '#e9a13b', hero: '#8f3c1e', onHero: '#fff3e4' },
     dark: { bg: '#241611', surface: '#312016', ink: '#f7e8da', muted: '#d8bda6', border: '#5a3d2c', brand: '#f0a878', onBrand: '#33190c', brandSoft: '#4a2c1c', accent: '#e9a13b', hero: '#3a2013', onHero: '#f7e8da' },
     typography: { display: 'serif', body: 'sans', scale: 'regular', headingWeight: 700 },
     shape: { radius: 14, cardRadius: 18, button: 'pill', shadow: 'soft', density: 'regular' },
@@ -112,6 +112,25 @@ test('accent-text contrast: dark accent and light brand are text, not decoration
   for (const theme of THEMES) {
     if (theme.id !== 'editorial') expect(theme.overrides).toContain('.hero-lead{');
     if (theme.id !== 'editorial') expect(theme.overrides).not.toContain('color:var(--brand-muted)');
+  }
+});
+
+test('emitted contrast map closes text2-on-soft, hero search and login-art paths', () => {
+  // Dot R4 fixture: muted == brandSoft passes muted/bg and ink/brandSoft
+  // but .badge/.seg render text2 (=muted) on surface2/accent-soft (=brandSoft).
+  const soft = senja();
+  soft.tokens.light = { ...soft.tokens.light, bg: '#ffffff', surface: '#ffffff', ink: '#000000', brand: '#000000', onBrand: '#ffffff', muted: '#757575', brandSoft: '#757575' };
+  const softResult = validateThemePackage(soft);
+  expect(softResult.ok).toBe(false);
+  expect(softResult.contrast.find(pair => pair.pair === 'muted/brandSoft' && pair.mode === 'light').pass).toBe(false);
+  // Hero search buttons and login-art use validated brand/onBrand and
+  // onHero/hero pairs, never fixed dark text on --gold or onBrand on hero.
+  for (const theme of THEMES) {
+    expect(theme.overrides, theme.id).not.toMatch(/hero-search button\.primary\{background:var\(--gold\);color:#/);
+    if (theme.id !== 'editorial') {
+      expect(theme.overrides).toContain('hero-search button.primary{background:var(--brand);color:var(--on-brand)');
+      expect(theme.overrides).toContain('.login-art p,.login-art .brand small{color:var(--on-hero)}');
+    }
   }
 });
 

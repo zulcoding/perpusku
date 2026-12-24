@@ -32,7 +32,8 @@ Slice 1 only — no MCP server, no draft store, no approval UI yet:
   (including `css`/`url`) reject. Packages over 64 KB reject. A newer schema
   version rejects with a clear error, never half-renders.
 - Contrast pair map is renderer-defined: text pairs (ink/bg, ink/surface,
-  muted/bg, muted/surface, onBrand/brand, onHero/hero, ink/brandSoft) need
+  muted/bg, muted/surface, muted/brandSoft, onBrand/brand, onHero/hero,
+  ink/brandSoft) need
   AA 4.5 in both modes; the brand focus/control indicator needs 3:1 on bg and
   surface. `--accent-text` compiles from brand (light) / accent (dark), so
   brand/bg, brand/surface, brand/brandSoft (light) and accent/bg,
