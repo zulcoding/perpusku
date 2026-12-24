@@ -229,18 +229,6 @@ async function migrateMariaDb(pool) {
         WHERE active_copy IS NOT NULL GROUP BY record_id, active_copy HAVING n > 1 LIMIT 1`);
       if (dupes.length)
         throw new Error(`migration refused: duplicate active loans for record ${dupes[0].record_id} copy ${dupes[0].active_copy}; resolve manually, no data changed`);
-      const [[orphans]] = await conn.query(`SELECT
-        (SELECT COUNT(*) FROM loans l LEFT JOIN members m ON m.id=l.member_id WHERE m.id IS NULL) AS memberOrphans,
-        (SELECT COUNT(*) FROM loans l LEFT JOIN records r ON r.id=l.record_id WHERE r.id IS NULL) AS recordOrphans`);
-      if (orphans.memberOrphans || orphans.recordOrphans)
-        throw new Error(`migration refused: ${orphans.memberOrphans} loan(s) reference missing members, ${orphans.recordOrphans} reference missing records; resolve manually, no data changed`);
-      const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
-        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK' AND CONSTRAINT_NAME='loans_active_copy_consistent'`);
-      if (!checks.length)
-        await conn.query(`ALTER TABLE loans ADD CONSTRAINT loans_active_copy_consistent
-          CHECK ((returned_at IS NULL AND active_copy IS NOT NULL AND active_copy = copy_number) OR (returned_at IS NOT NULL AND active_copy IS NULL))`);
-      const [indexes] = await conn.query("SHOW INDEX FROM loans WHERE Key_name='one_active_loan_per_copy'");
-      if (!indexes.length) await conn.query('ALTER TABLE loans ADD UNIQUE KEY one_active_loan_per_copy (record_id, active_copy)');
       // Legacy tables inherit the database collation while loans was created
       // utf8mb4; FK creation fails (errno 150) when string columns differ in
       // charset/collation, so align each loan column to its parent id first.
@@ -255,6 +243,18 @@ async function migrateMariaDb(pool) {
         if (child && ref && (child.charset !== ref.charset || child.collation !== ref.collation))
           await conn.query(`ALTER TABLE loans MODIFY COLUMN ${loanColumn} VARCHAR(36) CHARACTER SET ${ref.charset} COLLATE ${ref.collation} NOT NULL`);
       }
+      const [[orphans]] = await conn.query(`SELECT
+        (SELECT COUNT(*) FROM loans l LEFT JOIN members m ON m.id=l.member_id WHERE m.id IS NULL) AS memberOrphans,
+        (SELECT COUNT(*) FROM loans l LEFT JOIN records r ON r.id=l.record_id WHERE r.id IS NULL) AS recordOrphans`);
+      if (orphans.memberOrphans || orphans.recordOrphans)
+        throw new Error(`migration refused: ${orphans.memberOrphans} loan(s) reference missing members, ${orphans.recordOrphans} reference missing records; resolve manually, no data changed`);
+      const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK' AND CONSTRAINT_NAME='loans_active_copy_consistent'`);
+      if (!checks.length)
+        await conn.query(`ALTER TABLE loans ADD CONSTRAINT loans_active_copy_consistent
+          CHECK ((returned_at IS NULL AND active_copy IS NOT NULL AND active_copy = copy_number) OR (returned_at IS NOT NULL AND active_copy IS NULL))`);
+      const [indexes] = await conn.query("SHOW INDEX FROM loans WHERE Key_name='one_active_loan_per_copy'");
+      if (!indexes.length) await conn.query('ALTER TABLE loans ADD UNIQUE KEY one_active_loan_per_copy (record_id, active_copy)');
       const [fks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.REFERENTIAL_CONSTRAINTS
         WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME='loans'`);
       const fkNames = new Set(fks.map(r => r.name));
