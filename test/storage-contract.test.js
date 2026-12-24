@@ -30,13 +30,13 @@ async function characterizeStore(open) {
 
   const { gen } = await store.getConfigSnapshot();
   await store.updateConfigFields({ address: 'Jl. Uji' }, gen, config.profile);
-  const instanceGen = store.generation ?? 0;
+  const fence = { gen, sessionEpoch: config.sessionEpoch };
   const fields = { title: 'Dua Eksemplar', author: 'Penulis', kind: 'book', copies: 2 };
-  const record = await store.addRecord(fields, instanceGen);
+  const record = await store.addRecord(fields, fence);
   expect(record).toEqual({ ...fields, id: record.id });
   expect(typeof record.id).toBe('string');
   const importFields = { title: 'Buku Impor', author: 'Tim', kind: 'book', copies: 1 };
-  expect(await store.importRecords([{ ...fields, _row: 2 }, { ...importFields, _row: 3 }], instanceGen))
+  expect(await store.importRecords([{ ...fields, _row: 2 }, { ...importFields, _row: 3 }], fence))
     .toEqual({ inserted: 1, skipped: [{ row: 2, reason: 'duplikat ISBN atau judul/pengarang' }] });
 
   const { revision } = await store.circulationSnapshot();
@@ -75,7 +75,7 @@ async function characterizeStore(open) {
   expect(current.config.circulationRevision).not.toBe(revision);
   await expect(store.updateConfigFields({ libraryName: 'Usang' }, gen, config.profile)).rejects.toMatchObject({ code: 'STALE' });
   await expect(store.importAll(backup, gen)).rejects.toMatchObject({ code: 'STALE' });
-  await expect(store.addRecord(fields, instanceGen)).rejects.toMatchObject({ code: 'STALE' });
+  await expect(store.addRecord(fields, fence)).rejects.toMatchObject({ code: 'STALE' });
   await expect(store.updateConfigFields({ libraryName: 'Salah profil' }, current.gen, 'small')).rejects.toMatchObject({ code: 'PROFILE_LOCKED' });
   const afterRestore = assertStoreContract(open());
   await expect(afterRestore.createMember({ code: 'AG-002', name: 'Usang' }, revision)).rejects.toMatchObject({ code: 'STALE' });
@@ -87,6 +87,27 @@ async function characterizeStore(open) {
   expect(afterReset.gen).toBe(current.gen + 1);
   const resetBackup = await store.exportAll();
   expect({ ...resetBackup, records: recordsById(resetBackup.records) }).toEqual({ ...restored, config: { ...restored.config, profile: 'small' } });
+
+  // Keep the old circulation revision valid: logout changes only the session fence.
+  const oldFence = { gen: afterReset.gen, sessionEpoch: afterReset.config.sessionEpoch };
+  // For SQL, commit logout through a different adapter/pool than the pending writes.
+  const logoutStore = store instanceof MySqlStore ? assertStoreContract(open()) : store;
+  await logoutStore.updateConfigFields({ sessionEpoch: 'revoked' }, oldFence, 'small');
+  const live = await store.getConfigSnapshot();
+  const liveFence = { gen: live.gen, sessionEpoch: live.config.sessionEpoch };
+  const updatedFields = { ...fields, title: 'Judul Setelah Logout' };
+  const updatedRows = [{ ...updatedFields, _row: 1 }];
+  await expect(store.addRecord(updatedFields, oldFence)).rejects.toMatchObject({ code: 'STALE' });
+  await expect(store.importRecords(updatedRows, oldFence)).rejects.toMatchObject({ code: 'STALE' });
+  await expect(store.importRecords(updatedRows, { ...oldFence, gen: live.gen })).rejects.toMatchObject({ code: 'STALE' });
+  const liveRevision = current.config.circulationRevision;
+  const newLoan = { ...request, loanId: randomUUID(), copyVersion: 1 };
+  await expect(store.createMember({ code: 'AG-002', name: 'Usang' }, liveRevision, oldFence)).rejects.toMatchObject({ code: 'STALE' });
+  await expect(store.checkout(newLoan, liveRevision, oldFence)).rejects.toMatchObject({ code: 'STALE' });
+  await expect(store.checkin(loan.id, liveRevision, oldFence)).rejects.toMatchObject({ code: 'STALE' });
+  expect(await store.exportAll()).toEqual(resetBackup);
+  expect(await store.importRecords(updatedRows, liveFence)).toEqual({ inserted: 1, skipped: [] });
+  expect((await store.checkout(newLoan, liveRevision, liveFence)).returnedAt).toBeNull();
 }
 
 test('storage contract checks callable port methods without opening an adapter', () => {

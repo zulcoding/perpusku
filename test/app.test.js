@@ -130,7 +130,7 @@ test('home is an escaped public landing with catalog previews until real login o
     const html = await response.text();
     expect(html).toContain('<h1>Perpus &lt;Utama&gt; &amp; &quot;Kota&quot;</h1>');
     expect(html).toContain('<p class="eyebrow">Perpustakaan · Sekolah</p>');
-    expect(html).toContain('<h3>Alamat</h3><p>Jl. &lt;Alamat&gt; &amp; &#39;Nomor&#39;</p>');
+    expect(html).toMatch(/<h3>[^]*?Alamat<\/h3><p>Jl\. &lt;Alamat&gt; &amp; &#39;Nomor&#39;<\/p>/);
     expect(html).toContain('href="/login">Masuk Petugas');
     expect(html).toContain('<form class="hero-search" method="get" action="/katalog">');
     expect(html).toContain('<h3>Buku Pilihan</h3>');
@@ -357,7 +357,10 @@ test('PustakaKu pages render after login and settings remain protected', async (
       const settingsForm = html.match(/<form [^>]*action="\/pengaturan">.*?<\/form>/s)?.[0];
       expect(settingsForm).toContain('Simpan Perubahan');
       expect(settingsForm).not.toMatch(/name="(?:newProfile|profile)"|<select\b|type="radio"/);
-      expect(html).not.toMatch(/type="radio"|name="profile"/);
+      expect(html).not.toContain('name="profile"');
+      const picker = html.match(/<form [^>]*action="\/pengaturan\/tema">.*?<\/form>/s)?.[0];
+      expect(picker).toContain('Simpan Tema');
+      expect(picker).toContain('type="radio" name="theme" value="lontar" checked');
       expect(html).toContain('Jenis perpustakaan terkunci');
       const resetForm = html.match(/<form [^>]*action="\/pengaturan\/reset-jenis">.*?<\/form>/s)?.[0];
       expect(resetForm).toContain('name="newProfile" required');
@@ -368,6 +371,7 @@ test('PustakaKu pages render after login and settings remain protected', async (
 
   const save = fields => app.request('/pengaturan', withCookie(cookie, form(fields)));
   const before = await store.exportAll();
+  const configBefore = await store.getConfig();
   expect((await app.request('/pengaturan', form({ libraryName: 'Tanpa Auth' }))).headers.get('location')).toBe('/login');
   for (const profile of ['small', 'invalid', '']) {
     const rejected = await save({ libraryName: 'Jangan Disimpan', profile });
@@ -379,14 +383,14 @@ test('PustakaKu pages render after login and settings remain protected', async (
   expect(update.status).toBe(302);
   expect(update.headers.get('location')).toBe('/pengaturan');
   expect((await save({ libraryName: 'Perpus Terbaru', profile: 'pemda' })).status).toBe(302);
-  expect(await store.getConfig()).toEqual({ ...before.config, libraryName: 'Perpus Terbaru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id' });
+  expect(await store.getConfig()).toEqual({ ...configBefore, libraryName: 'Perpus Terbaru', address: 'Alamat Baru', hours: '09.00–17.00', phone: '021-999', email: 'baru@example.id' });
 });
 
 test('explicit reset requires the signed-in admin password and confirmation and changes only profile', async () => {
   const { app, cookie, store } = await installAndLogin();
   await store.addRecord({ title: 'Buku Setelah Instalasi', author: 'Penulis', kind: 'book' });
   const before = await store.exportAll();
-  const { gen } = await store.getConfigSnapshot();
+  const { config, gen } = await store.getConfigSnapshot();
   const path = '/pengaturan/reset-jenis';
   const valid = { newProfile: 'small', password: 'password123', confirm: 'yes' };
   const unauthenticated = await app.request(path, form(valid));
@@ -417,7 +421,7 @@ test('explicit reset requires the signed-in admin password and confirmation and 
   expect(settings.status).toBe(200);
   expect(await settings.text()).toContain('Kecil / Desa · terkunci');
   expect((await app.request('/pengaturan', withCookie(cookie, form({ libraryName: 'Setelah Reset' })))).status).toBe(302);
-  expect(await store.getConfig()).toEqual({ ...expected.config, libraryName: 'Setelah Reset' });
+  expect(await store.getConfig()).toEqual({ ...config, profile: 'small', libraryName: 'Setelah Reset' });
 });
 
 test('settings in flight are rejected if a same-profile restore commits first', async () => {

@@ -8,7 +8,8 @@ const safeValue = value => typeof value === 'string' ? value.slice(0, 120) : '';
 const rescanPreview = () => new CirculationError(409, 'Konfirmasi kedaluwarsa atau data berubah. Pindai ulang buku.');
 
 export function registerCirculationRoutes(app, { store, guard, layout, sign, matchesSignature }) {
-  const csrfToken = g => sign(g.cfg.appSecret, JSON.stringify(['circulation-form', g.user, circulationRevision(g.cfg)]));
+  const csrfToken = g => sign(g.cfg.appSecret, JSON.stringify(['circulation-form', g.user, g.fence.sessionEpoch, circulationRevision(g.cfg)]));
+  const signPreview = (g, payload) => sign(g.cfg.appSecret, JSON.stringify(['circulation-preview', g.user, g.fence.sessionEpoch, payload]));
   const stale = c => c.text('Sesi atau data berubah. Buka kembali halaman.', 409);
   async function formContext(c) {
     const g = await guard(c);
@@ -31,12 +32,12 @@ export function registerCirculationRoutes(app, { store, guard, layout, sign, mat
   }
   function makePreview(g, revision, details) {
     const payload = Buffer.from(JSON.stringify({ ...details, revision, expires: Date.now() + 5 * 60_000 })).toString('base64url');
-    return `${payload}.${sign(g.cfg.appSecret, JSON.stringify(['circulation-preview', g.user, payload]))}`;
+    return `${payload}.${signPreview(g, payload)}`;
   }
   function readPreview(g, revision, input) {
     if (typeof input !== 'string' || input.length > 1024) throw new CirculationError(403, 'Konfirmasi tidak valid. Pindai ulang buku.');
     const [payload, sig, extra] = input.split('.');
-    if (extra !== undefined || !matchesSignature(sig, sign(g.cfg.appSecret, JSON.stringify(['circulation-preview', g.user, payload])))) {
+    if (extra !== undefined || !matchesSignature(sig, signPreview(g, payload))) {
       throw new CirculationError(403, 'Konfirmasi tidak valid. Pindai ulang buku.');
     }
     const details = JSON.parse(Buffer.from(payload, 'base64url').toString());
@@ -94,7 +95,7 @@ export function registerCirculationRoutes(app, { store, guard, layout, sign, mat
       // Keep verified scan context on expiry, but require a fresh confirmation to write.
       if (details.expires <= Date.now()) throw rescanPreview();
       const checkout = details.mode === 'pinjam';
-      const loan = checkout ? await store.checkout(details, revision) : await store.checkin(details.loanId, revision);
+      const loan = checkout ? await store.checkout(details, revision, g.fence) : await store.checkin(details.loanId, revision, g.fence);
       return c.redirect(`${scanPath(details.mode, checkout && { code: details.memberCode })}&transaksi=${encodeURIComponent(loan.id)}`, 303);
     } catch (e) {
       if (e.code === 'STALE') return stale(c);
@@ -111,7 +112,7 @@ export function registerCirculationRoutes(app, { store, guard, layout, sign, mat
     const { g, revision, form, redirect } = await formContext(c); if (redirect) return redirect;
     if (!matchesSignature(form.csrf, csrfToken(g))) return c.text('Permintaan tidak valid. Buka kembali halaman.', 403);
     try {
-      const member = await store.createMember(form, revision);
+      const member = await store.createMember(form, revision, g.fence);
       return c.redirect(`/anggota?added=${encodeURIComponent(member.id)}`, 303);
     } catch (e) {
       if (e.code === 'STALE') return stale(c);

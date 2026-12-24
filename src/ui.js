@@ -1,4 +1,5 @@
-import { CSS } from './ui-css.js';
+import { cssForTheme } from './ui-css.js';
+import { resolveTheme } from './themes/index.js';
 
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dayFormat = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeZone: 'Asia/Jakarta' });
@@ -16,6 +17,7 @@ const ICONS = {
   report: '<path d="M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3"/>',
   settings: '<path d="M4 7h16M4 17h16M8 4v6m8 4v6"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-5-5"/>',
+  logout: '<path d="M10 17l5-5-5-5m5 5H3m9-8h7a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-7"/>',
   arrow: '<path d="M5 12h14m-7-7 7 7-7 7"/>',
   alert: '<path d="M10.3 2.9 1.8 17a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 2.9a2 2 0 0 0-3.4 0zM12 9v4m0 4h.01"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4m4-5 5 5 5-5M12 15V3"/>',
@@ -29,9 +31,13 @@ const ICONS = {
 };
 export const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
-const THEME_JS = `<script>try{document.documentElement.dataset.theme=localStorage.getItem('pk-theme')||'light'}catch{}function pkTheme(){const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;try{localStorage.setItem('pk-theme',t)}catch{}}</script>`;
-export const themeButton = `<button type="button" class="ghost theme-button" onclick="pkTheme()" aria-label="Ganti tema">${icon('sun')}</button>`;
-export const shell = (title, body) => `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#14532d"><title>${esc(title)} — PustakaKu</title><style>${CSS}</style>${THEME_JS}</head><body>${body}</body></html>`;
+// Keep the existing browser preference key separate from the installation theme.
+const COLOR_MODE_JS = `<script>try{if(localStorage.getItem('pk-theme')==='dark')document.documentElement.dataset.colorMode='dark'}catch{}function pkTheme(){const root=document.documentElement;const t=root.dataset.colorMode==='dark'?'light':'dark';root.dataset.colorMode=t;try{localStorage.setItem('pk-theme',t)}catch{}}</script>`;
+export const themeButton = `<button type="button" class="ghost theme-button" onclick="pkTheme()" aria-label="Ganti mode terang atau gelap">${icon('sun')}</button>`;
+export function shell(title, body, themeId) {
+  const theme = resolveTheme(themeId);
+  return `<!doctype html><html lang="id" data-theme="${theme.id}" data-color-mode="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="${theme.themeColor}"><title>${esc(title)} — PustakaKu</title><style>${cssForTheme(theme)}</style>${COLOR_MODE_JS}</head><body>${body}</body></html>`;
+}
 
 const STAFF_NAV = [
   ['/', 'Ringkasan', 'dashboard'], ['/katalog', 'Koleksi', 'book'], ['/anggota', 'Anggota', 'users'],
@@ -43,15 +49,18 @@ const menuToggle = `<button type="button" class="ghost menu-toggle" aria-expande
 const MENU_JS = `<script>{const button=document.querySelector('.menu-toggle');button.hidden=false;button.addEventListener('click',()=>button.setAttribute('aria-expanded',String(button.getAttribute('aria-expanded')!=='true')));}</script>`;
 const brand = name => `<a class="logo" href="/"><span class="logo-mark">${icon('library')}</span><span class="brand">${esc(name)}<small>PustakaKu</small></span></a>`;
 const skipLink = '<a class="skip-link" href="#content">Lewati ke konten</a>';
+const logoutLabel = 'Keluar dari semua perangkat';
+const logoutForm = `<form class="staff-logout" method="post" action="/logout"><button class="ghost" type="submit" title="${logoutLabel}" aria-label="${logoutLabel}">${icon('logout')} <span>${logoutLabel}</span></button></form>`;
+export const siteFrame = (header, content) => `${skipLink}<div class="site-frame">${header}<div class="site-body">${content}</div></div>${MENU_JS}`;
 
 export function publicHeader(cfg, active) {
-  return `${skipLink}<header class="site-header"><div class="wrap header-row">${brand(cfg.libraryName)}${menuToggle}<nav id="site-nav" class="site-nav" aria-label="Navigasi publik">${navLink(['/', 'Beranda'], active)}${navLink(['/katalog', 'Katalog'], active)}<a class="btn primary" href="/login"${active === '/login' ? ' aria-current="page"' : ''}>Masuk Petugas</a>${themeButton}</nav></div></header>${MENU_JS}`;
+  return `<header class="site-header"><div class="wrap header-row">${brand(cfg.libraryName)}${menuToggle}<nav id="site-nav" class="site-nav" aria-label="Navigasi publik">${navLink(['/', 'Beranda'], active)}${navLink(['/katalog', 'Katalog'], active)}<a class="btn primary" href="/login"${active === '/login' ? ' aria-current="page"' : ''}>Masuk Petugas</a>${themeButton}</nav></div></header>`;
 }
 
 export function staffLayout(cfg, user, active, title, subtitle, content, profileLabel, profileLocked) {
   const display = cfg.adminName || user;
-  return shell(title, `${skipLink}<header class="site-header staff-header"><div class="wrap header-row">${brand(cfg.libraryName)}<div class="staff-account"><span class="avatar" aria-hidden="true">${esc(initials(display))}</span><span><strong>${esc(display)}</strong><small>${esc(cfg.adminRole || 'Admin Perpustakaan')}</small></span>${themeButton}</div>${menuToggle}<nav id="site-nav" class="site-nav staff-tabs" aria-label="Navigasi petugas">${STAFF_NAV.map(link => navLink(link, active)).join('')}</nav></div></header>${MENU_JS}
-    <main class="wrap content" id="content"><div class="topbar"><div><p class="eyebrow">Ruang Petugas</p><h1>${esc(title)}</h1><p class="page-subtitle">${esc(subtitle)}</p></div><span class="badge" title="${esc(profileLocked)}">${esc(profileLabel)} · terkunci</span></div>${content}</main>`);
+  const header = `<header class="site-header staff-header"><div class="wrap header-row">${brand(cfg.libraryName)}<div class="staff-account"><span class="avatar" aria-hidden="true">${esc(initials(display))}</span><span><strong>${esc(display)}</strong><small>${esc(cfg.adminRole || 'Admin Perpustakaan')}</small></span>${themeButton}</div>${logoutForm}${menuToggle}<nav id="site-nav" class="site-nav staff-tabs" aria-label="Navigasi petugas">${STAFF_NAV.map(link => navLink(link, active)).join('')}</nav></div></header>`;
+  return shell(title, siteFrame(header, `<main class="wrap content" id="content"><div class="topbar"><div><p class="eyebrow">Ruang Petugas</p><h1>${esc(title)}</h1><p class="page-subtitle">${esc(subtitle)}</p></div><span class="badge" title="${esc(profileLocked)}">${esc(profileLabel)} · terkunci</span></div>${content}</main>`), cfg.theme);
 }
 
 export const publicFooter = cfg => `<footer class="wrap public-footer"><strong>${esc(cfg.libraryName)}</strong><span>Didukung oleh PustakaKu · Sistem informasi perpustakaan</span></footer>`;

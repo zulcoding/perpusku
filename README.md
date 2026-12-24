@@ -20,7 +20,9 @@ began earlier but have not yet written.
 
 Authenticated admins can import up to 5,000 books (2 MB) from CSV or JSON using fields
 `judul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar`. Imports run in 100-row chunks,
-validate each row, skip duplicates, and report inserted/skipped/error totals. A 20-title Indonesian
+validate each row, skip duplicates, and report inserted/skipped/error totals. **Keluar dari semua perangkat**
+revokes every staff session and stops pending writes. If it interrupts an import, HTTP 409 reports
+how many rows were already saved and how many valid rows were not processed. A 20-title Indonesian
 sample set is available from **Koleksi**. Imported metadata is searchable and included in backups.
 No Bun-only APIs in core.
 Test: `bun test`. Distribution: `scripts/make-dist.sh` (source+lockfile zip for hPanel; deps installed by host build).
