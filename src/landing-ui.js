@@ -1,4 +1,5 @@
 import { bookGrid, publicItems, searchBox, yearOrder } from './catalog-ui.js';
+import { ddcClassName, ddcClassOf, isDdcClass, shortDdc } from './ddc-ui.js';
 import { resolveTheme } from './themes/index.js';
 import { esc, icon, numberLabel, publicFooter, publicHeader, shell, siteFrame, statCards } from './ui.js';
 
@@ -59,31 +60,20 @@ function editorialShelf(featured, available, hours) {
   </div>`;
 }
 
-const ddcClasses = ['Umum', 'Filsafat', 'Agama', 'Sosial', 'Bahasa', 'Sains', 'Teknologi', 'Seni', 'Sastra', 'Sejarah'];
-const ddcCode = value => /^(\d{3})(?:\.(\d)\d*)?$/.exec(value.trim());
-function shortDdc(value) {
-  const code = ddcCode(value);
-  if (!code) return value;
-  const [, whole, decimal] = code;
-  // Keep the DDC prefix, including leading zeros, rather than rounding the code.
-  return decimal === undefined ? whole : `${whole}.${decimal}`;
-}
-
 function categoryChips(items) {
   const counts = new Map();
   for (const { record: { classification } } of items) {
     if (classification?.trim()) counts.set(classification, (counts.get(classification) ?? 0) + 1);
   }
-  const categories = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b, 'id'));
-  const chips = new Map();
-  for (const category of categories) {
-    const code = ddcCode(category);
-    const label = code ? ddcClasses[code[1][0]] : category;
-    // Represent each visible class by its most common exact catalog category.
-    if (!chips.has(label)) chips.set(label, `<a href="/katalog?${esc(new URLSearchParams({ kategori: category }))}"${code ? ` title="DDC ${esc(category)}"` : ''}>${esc(label)}</a>`);
-    if (chips.size === 5) break;
-  }
-  return chips.size ? `<div class="chips editorial-chips" aria-label="Kategori koleksi">${[...chips.values()].join('')}</div>` : '';
+  // Keep the existing chip order: each class takes the slot of its highest-ranked code.
+  const ranked = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b, 'id'));
+  const categories = [...new Set(ranked.map(value => ddcClassOf(value) ?? value))].slice(0, 5);
+  const chips = categories.map(category => {
+    const isClass = isDdcClass(category);
+    const label = isClass ? ddcClassName(category) : category;
+    return `<a href="/katalog?${esc(new URLSearchParams({ kategori: category }))}"${isClass ? ` title="DDC ${category}00"` : ''}>${esc(label)}</a>`;
+  });
+  return chips.length ? `<div class="chips editorial-chips" aria-label="Kategori koleksi">${chips.join('')}</div>` : '';
 }
 
 function editorialLanding({ title, items, featured, stats, facts, hours }) {

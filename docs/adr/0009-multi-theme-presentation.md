@@ -13,7 +13,9 @@ Lontar and Arunika started as distinct layouts inspired by the first PustakaKu a
 
 - **Editorial Klasik** (`editorial`, default): cream-paper palette, Georgia display type, public masthead, and a split hero with featured-title spines, real availability and optional opening hours. A ruled statistics row precedes the featured cards; empty collections keep the search and show unlettered spines. The staff layout uses the existing topbar variant.
 - **Lontar** (`lontar`), inspired by the original UI at `fd5ddea`: desktop sidebar, warm brown and cream palette, serif headings, left-bordered book rows. Its landing page puts the bookshelf hero and classic search first, featured collection second, and a double-bordered statistics strip before visit information.
-- **Arunika** (`arunika`), inspired by Arena round 1 A, with `357b0f3` as a reference: desktop topbar, modern sans-serif type, floating books in a dark split hero, pill search, overlapping statistics and a rounded book grid. Both layouts collapse to a mobile hamburger while keeping staff sign-out visible.
+- **Arunika** (`arunika`), inspired by Arena round 1 A, with `357b0f3` as a reference: desktop topbar, modern sans-serif type, floating books in a dark split hero, pill search, overlapping statistics and a rounded book grid.
+
+On mobile, Editorial Klasik keeps its public navigation visible; Lontar and Arunika put theirs behind a hamburger. All three themes use a hamburger for staff navigation and keep staff sign-out visible.
 
 Theme resolution order on install, upgrade, and restore:
 

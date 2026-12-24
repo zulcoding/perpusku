@@ -19,6 +19,15 @@ const requiredTokens = [
 const modeTokens = ['bg', 'surface', 'text', 'muted', 'border', 'accent', 'danger'];
 const inlineCss = html => html.match(/<style>([\s\S]+?)<\/style>/)?.[1];
 const cssDeclarations = block => Object.fromEntries([...block.matchAll(/--([\w-]+):\s*([^;]+)(?:;|$)/g)].map(([, name, value]) => [name, value.trim()]));
+const paletteBlocks = theme => theme.tokens.trim().split('\n@media screen{');
+const palette = css => cssDeclarations(css.slice(css.indexOf('{') + 1, css.indexOf('}')));
+const luminance = hex => {
+  expect(hex).toMatch(/^#[0-9a-f]{6}$/i);
+  return [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+    const channel = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
+    return sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  }, 0);
+};
 const injected = `" data-injected="1"><style>@import 'https://example.invalid/theme.css';</style><script>alert(1)</script>`;
 const htmlHasTheme = (html, theme) => {
   expect(html).toContain(`<html lang="id" data-theme="${theme.id}" data-color-mode="light">`);
@@ -40,12 +49,12 @@ test('static theme registry has unique IDs, valid metadata and safe, bounded lig
     expect(LAYOUT_VARIANTS).toContain(theme.layout);
     expect(theme.themeColor).toMatch(/^#[0-9a-f]{6}$/i);
     const root = `html[data-theme=${theme.id}]`;
-    const blocks = theme.tokens.trim().split('\n@media screen{');
+    const blocks = paletteBlocks(theme);
     expect(blocks).toHaveLength(2);
     expect(blocks[0]).toStartWith(`${root}{color-scheme:light;`);
     // Dark values are screen-only; print inherits the complete light palette.
     expect(blocks[1]).toStartWith(`${root}[data-color-mode=dark]{color-scheme:dark;`);
-    const [light, dark] = blocks.map(css => cssDeclarations(css.slice(css.indexOf('{') + 1, css.indexOf('}'))));
+    const [light, dark] = blocks.map(palette);
     for (const token of requiredTokens) expect(light[token], `${theme.id} light token ${token}`).toBeTruthy();
     for (const token of modeTokens) {
       expect(dark[token], `${theme.id} dark token ${token}`).toBeTruthy();
@@ -59,6 +68,17 @@ test('static theme registry has unique IDs, valid metadata and safe, bounded lig
       expect(css).not.toContain(inactive.overrides.trim());
     }
     expect(css).not.toMatch(/rindang|teduh|senja/i);
+  }
+});
+
+test('editorial quick-action focus ring contrasts with the banner in both modes', () => {
+  const theme = resolveTheme('editorial');
+  const css = cssForTheme(theme);
+  expect(css).toMatch(/\.quick-banner\{[^}]*background:var\(--brand\)/);
+  expect(css).toContain('.quick-banner .btn:focus-visible{outline-color:var(--on-brand)}');
+  for (const { brand, 'on-brand': onBrand } of paletteBlocks(theme).map(palette)) {
+    const [banner, ring] = [luminance(brand), luminance(onBrand)];
+    expect((Math.max(banner, ring) + 0.05) / (Math.min(banner, ring) + 0.05)).toBeGreaterThanOrEqual(3);
   }
 });
 

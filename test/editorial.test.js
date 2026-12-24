@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,8 +49,11 @@ test('editorial shelf escapes and shortens featured titles and chips use real ca
   const classification = '398.2 / Cerita & <Daerah>';
   // The whole payload fits on the raw spine; truncation alone cannot defang it.
   const title = `A<svg/onload=alert(7)> ${'📖'.repeat(20)} akhir`;
-  await store.addRecord({ title, author: 'A & B', classification, copies: 3, kind: 'book' });
+  const record = await store.addRecord({ title, author: 'A & B', classification, copies: 3, kind: 'book' });
   await store.addRecord({ title: 'Cerita Rakyat', author: 'Penulis', kind: 'book' });
+  const { revision } = await store.circulationSnapshot();
+  const member = await store.createMember({ code: 'AG-001', name: 'Anggota Uji' }, revision);
+  await store.checkout({ loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 1, copyVersion: 0 }, revision);
   const noHours = await htmlAt(app, '/');
   expect(noHours).not.toContain('class="shelf-note shelf-hours"');
   await store.updateConfigFields({ hours: '08.00–16.00 & <libur>' });
@@ -58,7 +62,8 @@ test('editorial shelf escapes and shortens featured titles and chips use real ca
   expect(landing).toContain('<div class="spine"><span>A&lt;svg/onload=alert(7)&gt; 📖…</span></div>');
   expect(landing).not.toContain('<svg/onload=');
   expect(landing).toContain(`<h3>A&lt;svg/onload=alert(7)&gt; ${'📖'.repeat(20)} akhir</h3>`);
-  expect(landing).toContain('<b>4</b><span>eksemplar tersedia</span>');
+  expect(landing).toContain('<div class="num">4</div><div class="lbl">Total Eksemplar</div>');
+  expect(landing).toContain('<div class="shelf-note"><b>3</b><span>eksemplar tersedia</span></div>');
   expect(landing).toContain('<strong>2 judul</strong>');
   expect(landing).toContain('>Tersedia</span>');
   const chip = `/katalog?${new URLSearchParams({ kategori: classification })}`;
@@ -69,7 +74,7 @@ test('editorial shelf escapes and shortens featured titles and chips use real ca
   expect(await htmlAt(app, '/katalog?q=TidakAda')).toContain('Tidak ada buku yang cocok.');
 }));
 
-test('editorial DDC labels and badges leave exact catalog classifications intact', () => fixture(async (app, store) => {
+test('editorial DDC chips select whole classes and keep exact catalog filters and badges', () => fixture(async (app, store) => {
   const records = [
     ['Dongeng Daerah', '398.209598', 'Sosial', '398.2'],
     ['Sejarah Indonesia', '959.8', 'Sejarah', '959.8'],
@@ -83,7 +88,7 @@ test('editorial DDC labels and badges leave exact catalog classifications intact
   const landing = await htmlAt(app, '/');
   for (const [title, code, label, badge] of records) {
     const path = `/katalog?kategori=${code}`;
-    expect(landing).toContain(`<a href="${path}" title="DDC ${code}">${label}</a>`);
+    expect(landing).toContain(`<a href="/katalog?kategori=${code[0]}" title="DDC ${code[0]}00">${label}</a>`);
     expect(landing).toContain(`<span class="badge">${badge}</span>`);
     const catalog = await htmlAt(app, path);
     expect(catalog).toContain(`value="${code}" selected`);
@@ -91,7 +96,18 @@ test('editorial DDC labels and badges leave exact catalog classifications intact
     expect(catalog).toContain(`<span class="badge">${code}</span>`);
     expect(catalog).toContain(code === '899.221' ? '2 dari 7 judul' : '1 dari 7 judul');
   }
-  expect(landing).not.toContain('/katalog?kategori=813');
+  expect(landing.match(/>Sastra<\/a>/g)).toHaveLength(1);
+  expect(landing).not.toMatch(/\/katalog\?kategori=(?:813|899\.221)/);
+  const byClass = await htmlAt(app, '/katalog?kategori=8');
+  expect(byClass).toContain('<option value="8" selected>Sastra (800)</option>');
+  expect(byClass).toContain('<option value="813">813</option>');
+  expect(byClass).toContain('<option value="899.221">899.221</option>');
+  expect([...byClass.matchAll(/<h3>(.*?)<\/h3>/g)].map(([, title]) => title)).toEqual(['Fiksi Amerika', 'Novel Indonesia', 'Novel Lain']);
+  expect(byClass).toContain('3 dari 7 judul');
+  const exact = await htmlAt(app, '/katalog?kategori=813');
+  expect(exact).toContain('<option value="813" selected>813</option>');
+  expect([...exact.matchAll(/<h3>(.*?)<\/h3>/g)].map(([, title]) => title)).toEqual(['Fiksi Amerika']);
+  expect(exact).toContain('1 dari 7 judul');
   expect(landing).not.toMatch(/<span class="badge">(?:398\.209598|005\.133|899\.221)<\/span>/);
   expect(await htmlAt(app, '/katalog?kategori=398.209598&q=398.209598')).toContain('1 dari 7 judul');
 }));
