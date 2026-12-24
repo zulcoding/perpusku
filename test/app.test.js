@@ -74,6 +74,7 @@ test('installer enforces bootstrap, validates credentials, and locks atomically'
   const data = await store.exportAll();
   expect(data.admins).toHaveLength(1);
   expect(data.records).toHaveLength(1);
+  expect(data.records[0].kind).toBe('demo');
   expect(['first-admin', 'second-admin']).toContain(data.admins[0].username);
   expect(data.config).toMatchObject({ installed: true, profile: 'school', libraryName: 'Perpustakaan Pengujian' });
 });
@@ -117,6 +118,7 @@ test('home is an escaped public landing with catalog previews until real login o
     libraryName: 'Perpus <Utama> & "Kota"', address: 'Jl. <Alamat> & \'Nomor\'',
     adminName: 'NamaAdmin Privat', adminEmail: 'privat@example.id'
   } });
+  await store.addRecord({ title: 'Buku Pilihan', author: 'Penulis', kind: 'book' });
   const config = await store.getConfig();
   const circulationSnapshot = store.circulationSnapshot.bind(store);
   let circulationReads = 0;
@@ -131,7 +133,7 @@ test('home is an escaped public landing with catalog previews until real login o
     expect(html).toContain('<h3>Alamat</h3><p>Jl. &lt;Alamat&gt; &amp; &#39;Nomor&#39;</p>');
     expect(html).toContain('href="/login">Masuk Petugas');
     expect(html).toContain('<form class="hero-search" method="get" action="/katalog">');
-    expect(html).toContain('<h3>Contoh Buku Demo</h3>');
+    expect(html).toContain('<h3>Buku Pilihan</h3>');
     for (const privateContent of ['<Utama>', '<Alamat>', 'Peringatan Keterlambatan', 'Total Koleksi', 'NamaAdmin', 'privat@example.id', '/pengaturan', config.appSecret]) {
       expect(html).not.toContain(privateContent);
     }
@@ -312,7 +314,7 @@ test('catalog search is public, case-insensitive, escaped, and covers imported m
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain(`<h3>${title}</h3>`);
-    expect(html).toContain('1 dari 3 judul');
+    expect(html).toContain(`1 dari ${headers.cookie ? 3 : 2} judul`);
     expect(html).not.toContain('Jejak <Rempah> Nusantara');
   }
   const noMatch = await (await app.request('/katalog?q=tidak-ada-sama-sekali')).text();

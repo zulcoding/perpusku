@@ -1,11 +1,14 @@
-import { copiesOf, isActive } from './circulation.js';
+import { copiesOf, isActive, isbnCode } from './circulation.js';
 import { copiesView } from './circulation-ui.js';
+import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
 import { esc, icon, initials, numberLabel, publicFooter, publicHeader, shell, statCards } from './ui.js';
 
 const titleOrder = (a, b) => a.title.localeCompare(b.title, 'id') || a.author.localeCompare(b.author, 'id') || a.id.localeCompare(b.id);
 // Records have no acquisition timestamp across stores. "Terbaru" uses known publication years.
 const yearOrder = (a, b) => (b.year ?? 0) - (a.year ?? 0) || titleOrder(a, b);
-const kindLabel = kind => kind === 'book' ? 'Buku' : kind;
+const demoKind = INSTALL_DEMO.kind;
+const kindLabel = kind => kind === 'book' ? 'Buku' : kind === demoKind ? 'Data contoh' : kind;
+const publicItems = items => items.filter(({ record }) => record.kind !== demoKind);
 
 export function catalogSnapshot({ records, loans }) {
   const activeByRecord = new Map();
@@ -13,7 +16,8 @@ export function catalogSnapshot({ records, loans }) {
     if (!activeByRecord.has(loan.recordId)) activeByRecord.set(loan.recordId, []);
     activeByRecord.get(loan.recordId).push(loan);
   }
-  return records.map(record => {
+  return records.map(stored => {
+    const record = isDemoRecord(stored) ? { ...stored, kind: demoKind } : stored;
     const active = activeByRecord.get(record.id) || [];
     const copies = copiesOf(record);
     return { record, active, copies, available: record.kind === 'book' ? copies - active.length : 0 };
@@ -23,22 +27,27 @@ export function catalogSnapshot({ records, loans }) {
 function bookCard({ record: b, active, copies, available }, staff) {
   const tone = (b.title.codePointAt(0) || 0) % 4;
   return `<article class="card book-card"><div class="book-top"><span class="cover tone-${tone}" aria-hidden="true">${esc(initials(b.title))}</span><div class="book-title"><h3>${esc(b.title)}</h3><p>${esc(b.author)}</p></div></div>
-    <div class="book-meta"><span class="badge">${esc(b.classification || kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
+    <div class="book-meta"><span class="badge">${esc(b.kind === demoKind ? kindLabel(b.kind) : b.classification || kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
     ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
 const bookGrid = (items, staff = false) => `<div class="bookgrid">${items.map(item => bookCard(item, staff)).join('')}</div>`;
 const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
 
 export function catalogView(items, query, staff) {
+  if (!staff) items = publicItems(items);
   const q = (query.q || '').slice(0, 255);
   const needle = q.trim().toLocaleLowerCase('id');
+  const isbnNeedle = isbnCode(needle);
+  const isbnSearch = /^\d+X?$/.test(isbnNeedle);
+  const matchesText = b => !needle || [b.title, b.author, b.publisher, b.isbn, b.classification].join(' ').toLocaleLowerCase('id').includes(needle)
+    || (isbnSearch && isbnCode(b.isbn).includes(isbnNeedle));
   const kind = query.kind || '';
   const category = query.kategori || '';
   const newest = query.sort === 'terbaru';
   const inStock = query.tersedia === '1';
   const valuesFor = key => [...new Set(items.map(({ record }) => record[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id'));
   const options = (values, selected, label = v => v) => values.map(value => `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label(value))}</option>`).join('');
-  const matches = items.filter(({ record: b, available }) => (!kind || b.kind === kind) && (!category || b.classification === category) && (!inStock || available > 0) && (!needle || [b.title, b.author, b.publisher, b.isbn, b.classification].join(' ').toLocaleLowerCase('id').includes(needle)))
+  const matches = items.filter(({ record: b, available }) => (!kind || b.kind === kind) && (!category || b.classification === category) && (!inStock || available > 0) && matchesText(b))
     .sort((a, b) => (newest ? yearOrder : titleOrder)(a.record, b.record));
   return `<form class="card catalog-form" method="get" action="/katalog">
     <div class="catalog-query"><label for="catalog-search">Cari koleksi</label>${searchBox(q, 'Judul, pengarang, penerbit, atau ISBN…', 'catalog-search')}</div>
@@ -51,6 +60,7 @@ export function catalogView(items, query, staff) {
 }
 
 export function landingPage(cfg, profileLabel, items, memberCount) {
+  items = publicItems(items);
   const stats = [['book', items.length, 'Total Judul'], ['library', items.reduce((n, item) => n + item.copies, 0), 'Total Eksemplar'], ['users', memberCount, 'Anggota'], ['check', items.reduce((n, item) => n + item.available, 0), 'Eksemplar Tersedia']];
   const featured = [...items].sort((a, b) => yearOrder(a.record, b.record)).slice(0, 6);
   const facts = [['Jam layanan', cfg.hours, 'clock'], ['Alamat', cfg.address, 'pin'], ['Telepon', cfg.phone, 'phone'], ['Email', cfg.email, 'mail']].filter(([, value]) => value);

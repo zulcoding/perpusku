@@ -4,6 +4,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { circulationRevision, hashPw, verifyPw, makeStore, PROFILES, validateBackup } from './store.js';
 import { parseImport, normalizeBook, SAMPLE_BOOKS, IMPORT_LIMIT_BYTES, IMPORT_CHUNK_SIZE } from './book-import.js';
 import { LOAN_DAYS } from './circulation.js';
+import { INSTALL_DEMO } from './demo-record.js';
 import { registerCirculationRoutes } from './circulation-routes.js';
 import { addBookPanel, catalogSnapshot, catalogView, landingPage, publicCatalog } from './catalog-ui.js';
 import { dashboardView, reportsView } from './staff-ui.js';
@@ -70,7 +71,7 @@ export function createApp(store = makeStore(), env = process.env) {
     const value = (name, max) => String(f[name] || '').trim().slice(0, max);
     if (!value('libraryName', 160) || !PROFILES.includes(f.profile) || !value('username', 128) || String(f.password || '').length < 8 || f.password !== f.password2) return c.text('input tidak valid', 400);
     const config = { installed: true, libraryName: value('libraryName', 160), address: value('address', 240), hours: value('hours', 120), phone: value('phone', 60), email: value('email', 160), profile: f.profile, adminName: value('adminName', 120) || value('username', 128), adminRole: value('adminRole', 120) || 'Admin Perpustakaan', adminEmail: value('adminEmail', 160), appSecret: randomBytes(32).toString('hex'), installedAt: new Date().toISOString() };
-    const ok = await store.install(config, value('username', 128), hashPw(String(f.password)), { title: 'Contoh Buku Demo', author: 'Tim Perpustakaan', kind: 'book' });
+    const ok = await store.install(config, value('username', 128), hashPw(String(f.password)), INSTALL_DEMO);
     if (!ok) return c.text('installer locked', 403); return c.redirect('/');
   });
   app.get('/login', async c => {
@@ -112,7 +113,7 @@ export function createApp(store = makeStore(), env = process.env) {
     const g = await guard(c); if (g.redirect) return g.redirect;
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect('/laporan');
-    return c.html(layout(g.cfg, g.user, '/laporan', 'Laporan', 'Ringkasan dan cadangan data perpustakaan', reportsView(snapshot)));
+    return c.html(layout(g.cfg, g.user, '/laporan', 'Laporan', 'Ringkasan dan cadangan data perpustakaan', reportsView(snapshot, g.cfg.libraryName)));
   });
   app.get('/pengaturan', async c => {
     c.header('Cache-Control', 'no-store');

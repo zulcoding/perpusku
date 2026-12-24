@@ -48,6 +48,7 @@ const commit = (request, token) => request('/sirkulasi', form({ preview: token }
 const loanToken = (request, book, member = 'AG-001') => preview(request, { mode: 'pinjam', member, book }, 'Konfirmasi Peminjaman');
 const returnToken = (request, book) => preview(request, { mode: 'kembali', book }, 'Konfirmasi Pengembalian');
 const backup = async request => (await request('/api/backup')).json();
+const addLoanBook = store => store.addRecord({ title: 'Buku Sirkulasi', author: 'Penulis', kind: 'book' });
 
 test('Arena public pages expose aggregate data but keep staff pages and copy codes protected', () => withFile(async store => {
   const before = createApp(store, {});
@@ -55,7 +56,7 @@ test('Arena public pages expose aggregate data but keep staff pages and copy cod
   expect((await before.request('/katalog')).headers.get('location')).toBe('/install');
   const { app, request } = await setup(store);
   await addMember(request);
-  const { records: [book] } = await store.circulationSnapshot();
+  const book = await addLoanBook(store);
   for (const cookie of ['', 'session=invalid.signature', 'session=%Q1']) {
     const response = await app.request('/', { headers: { cookie } });
     expect(response.status).toBe(200);
@@ -67,7 +68,7 @@ test('Arena public pages expose aggregate data but keep staff pages and copy cod
     expect(catalog.status).toBe(200);
     expect(catalog.headers.get('cache-control')).toBe('no-store');
     const publicHtml = await catalog.text();
-    expect(publicHtml).toContain('<h3>Contoh Buku Demo</h3>');
+    expect(publicHtml).toContain('<h3>Buku Sirkulasi</h3>');
     for (const label of ['Tambah Koleksi', 'Impor selesai', '/api/books/', '/api/records', 'Kode eksemplar', book.id, 'AG-001', 'Dewi &lt;Pemustaka&gt;']) expect(publicHtml).not.toContain(label);
   }
   for (const path of ['/anggota', '/sirkulasi', '/laporan', '/pengaturan']) expect((await app.request(path)).headers.get('location')).toBe('/login');
@@ -85,6 +86,65 @@ const cardsIn = html => [...html.matchAll(/<article class="card book-card">.*?<\
 const titlesIn = html => cardsIn(html).map(card => card.match(/<h3>(.*?)<\/h3>/s)[1]);
 const statsIn = html => Object.fromEntries([...html.matchAll(/<div class="num">([^<]+)<\/div><div class="lbl">([^<]+)<\/div>/g)].map(([, value, label]) => [label, value]));
 
+test('a fresh install has no public collection and a non-loanable example for staff', () => withFile(async store => {
+  const { app, request } = await setup(store);
+  const [demo] = await store.listRecords();
+  expect(demo).toMatchObject({ title: 'Contoh Buku Demo', author: 'Tim Perpustakaan', kind: 'demo' });
+  const landing = await (await app.request('/')).text();
+  expect(statsIn(landing)).toEqual({ 'Total Judul': '0', 'Total Eksemplar': '0', Anggota: '0', 'Eksemplar Tersedia': '0' });
+  expect(landing).toContain('Belum ada koleksi untuk ditampilkan.');
+  const catalog = await (await app.request('/katalog')).text();
+  expect(catalog).toContain('0 dari 0 judul');
+  expect(catalog).toContain('Belum ada koleksi.');
+  expect(catalog).not.toContain('<option value="demo"');
+  for (const html of [landing, catalog]) {
+    expect(cardsIn(html)).toEqual([]);
+    expect(html).not.toContain(demo.title);
+    expect(html).not.toContain('>Tersedia</span>');
+  }
+  expect(statsIn(await (await request('/')).text())['Total Koleksi']).toBe('0');
+  const staff = await (await request('/katalog?kind=demo')).text();
+  expect(titlesIn(staff)).toEqual([demo.title]);
+  expect(cardsIn(staff)[0]).toContain('>Data contoh</span>');
+  expect(cardsIn(staff)[0]).toContain('>Tidak dipinjamkan</span>');
+  expect(staff).not.toContain(`${demo.id}:1`);
+  await addMember(request);
+  expect((await scan(request, { mode: 'pinjam', member: 'AG-001', book: `${demo.id}:1` })).status).toBe(404);
+}));
+
+test('legacy installer book is private and cannot be checked out, but old loans can be returned', () => withFile(async store => {
+  const { app, request } = await setup(store);
+  await addMember(request);
+  const data = (await backup(request)).data;
+  const [demo] = data.records;
+  demo.kind = 'book';
+  demo.classification = 'Kategori Demo';
+  const active = { id: randomUUID(), memberId: data.members[0].id, recordId: demo.id, copyNumber: 1, loanedAt: '2025-12-10T17:30:00.000Z', dueAt: '2025-12-24T17:30:00.000Z', returnedAt: null };
+  data.loans.push(active);
+  expect((await request('/api/restore', json(data))).status).toBe(200);
+  const real = await store.addRecord({ title: 'Buku Nyata', author: demo.author, kind: 'book' });
+  const landing = await (await app.request('/')).text();
+  expect(statsIn(landing)).toEqual({ 'Total Judul': '1', 'Total Eksemplar': '1', Anggota: '1', 'Eksemplar Tersedia': '1' });
+  expect(titlesIn(landing)).toEqual([real.title]);
+  const catalog = await (await app.request('/katalog')).text();
+  expect(titlesIn(catalog)).toEqual([real.title]);
+  expect(catalog).toContain('1 dari 1 judul');
+  expect(catalog).not.toContain('Kategori Demo');
+  expect(await (await app.request('/katalog?q=Contoh')).text()).toContain('0 dari 1 judul');
+  expect(statsIn(await (await request('/')).text())['Total Koleksi']).toBe('1');
+  const staff = await (await request('/katalog?kind=demo')).text();
+  expect(titlesIn(staff)).toEqual([demo.title]);
+  expect(cardsIn(staff)[0]).toContain('>Data contoh</span>');
+  expect(cardsIn(staff)[0]).toContain('>Tidak dipinjamkan</span>');
+  expect(staff).not.toContain(`${demo.id}:1`);
+  expect((await commit(request, await returnToken(request, `${demo.id}:1`))).status).toBe(303);
+  expect((await scan(request, { mode: 'pinjam', member: 'AG-001', book: `${demo.id}:1` })).status).toBe(404);
+  const { revision } = await store.circulationSnapshot();
+  await expect(store.checkout({ loanId: randomUUID(), memberId: active.memberId, recordId: demo.id, copyNumber: 1, copyVersion: 1 }, revision)).rejects.toMatchObject({ status: 404 });
+  expect((await store.circulationSnapshot()).loans).toEqual([{ ...active, returnedAt: expect.any(String) }]);
+  expect(statsIn(await (await app.request('/')).text())['Eksemplar Tersedia']).toBe('1');
+}));
+
 test('public landing totals and catalog filters reflect copies, active loans, and returns', () => withFile(async store => {
   const { app, request } = await setup(store);
   await addMember(request);
@@ -98,32 +158,46 @@ test('public landing totals and catalog filters reflect copies, active loans, an
     return response.text();
   };
   const landing = await publicPage('/');
-  expect(statsIn(landing)).toEqual({ 'Total Judul': '4', 'Total Eksemplar': '5', Anggota: '1', 'Eksemplar Tersedia': '2' });
+  expect(statsIn(landing)).toEqual({ 'Total Judul': '3', 'Total Eksemplar': '4', Anggota: '1', 'Eksemplar Tersedia': '1' });
   expect(landing).not.toMatch(/1\.240|12\.400/);
   expect(landing).toContain('name="viewport" content="width=device-width,initial-scale=1"');
   expect(landing).toContain('class="ghost menu-toggle" aria-expanded="false" aria-controls="site-nav"');
   expect(landing).toMatch(/class="cover tone-\d" aria-hidden="true">ZA<\/span>/);
-  expect(titlesIn(landing)).toEqual(['Buletin Alam', 'Zebra Alam', 'Atlas Alam', 'Contoh Buku Demo']);
+  expect(titlesIn(landing)).toEqual(['Buletin Alam', 'Zebra Alam', 'Atlas Alam']);
   const catalog = await publicPage('/katalog');
-  expect(catalog).toContain('4 dari 4 judul');
-  expect(titlesIn(catalog)).toEqual(['Atlas Alam', 'Buletin Alam', 'Contoh Buku Demo', 'Zebra Alam']);
+  expect(catalog).toContain('3 dari 3 judul');
+  expect(titlesIn(catalog)).toEqual(['Atlas Alam', 'Buletin Alam', 'Zebra Alam']);
   expect(cardsIn(catalog)[0]).toContain('>Dipinjam</span>');
   expect(cardsIn(catalog)[1]).toContain('>Tidak dipinjamkan</span>');
-  expect(cardsIn(catalog)[3]).toContain('>Tersedia</span>');
+  expect(cardsIn(catalog)[2]).toContain('>Tersedia</span>');
   expect(titlesIn(await publicPage('/katalog?sort=terbaru'))).toEqual(titlesIn(landing));
   expect(titlesIn(await publicPage(`/katalog?kind=Majalah&kategori=${encodeURIComponent('Berita & <Lokal>')}`))).toEqual(['Buletin Alam']);
   const combined = '/katalog?q=ALAM&kind=book&kategori=Sains&sort=terbaru&tersedia=1';
   const filtered = await publicPage(combined);
   expect(titlesIn(filtered)).toEqual(['Zebra Alam']);
-  expect(filtered).toContain('1 dari 4 judul');
+  expect(filtered).toContain('1 dari 3 judul');
   expect(filtered).toContain('value="Sains" selected');
   expect(filtered).toContain('value="1" checked');
-  expect((await publicPage('/katalog?kind=Majalah&tersedia=1'))).toContain('0 dari 4 judul');
+  expect((await publicPage('/katalog?kind=Majalah&tersedia=1'))).toContain('0 dari 3 judul');
   expect((await publicPage(`/katalog?q=${encodeURIComponent('<script>')}`))).toContain('value="&lt;script&gt;"');
 
   expect((await commit(request, await returnToken(request, `${a.id}:1`))).status).toBe(303);
-  expect(statsIn(await publicPage('/'))['Eksemplar Tersedia']).toBe('3');
+  expect(statsIn(await publicPage('/'))['Eksemplar Tersedia']).toBe('2');
   expect(titlesIn(await publicPage(combined))).toEqual(['Zebra Alam', 'Atlas Alam']);
+}));
+
+test('catalog ISBN search ignores separators without changing text matching', () => withFile(async store => {
+  const { app } = await setup(store);
+  await store.addRecord({ title: 'Arsitektur Tropis', author: 'Penulis', kind: 'book', isbn: '9786231234568' });
+  await store.addRecord({ title: 'Katalog Lama', author: 'Penulis', kind: 'book', isbn: '0-8044-2957-X' });
+  await store.addRecord({ title: 'A-123', author: 'Penulis', kind: 'book' });
+  await store.addRecord({ title: '9786231234568', author: 'Penulis', kind: 'book' });
+  const search = async q => titlesIn(await (await app.request(`/katalog?q=${encodeURIComponent(q)}`)).text());
+  expect(await search('978-623-123456-8')).toEqual(['Arsitektur Tropis']);
+  expect(await search('080442957x')).toEqual(['Katalog Lama']);
+  expect(await search('  arsitektur TROPIS ')).toEqual(['Arsitektur Tropis']);
+  expect(await search('a-123')).toEqual(['A-123']);
+  expect(await search('a123')).toEqual([]);
 }));
 
 test('staff overview and reports use WIB and overdue filter preserves return confirmation', () => withFile(async store => {
@@ -142,13 +216,15 @@ test('staff overview and reports use WIB and overdue filter preserves return con
   jest.useFakeTimers({ now: new Date('2026-01-02T18:15:00.000Z') });
   try {
     const dashboard = await (await request('/')).text();
-    expect(statsIn(dashboard)).toEqual({ 'Total Koleksi': '3', 'Anggota Terdaftar': '1', 'Peminjaman Hari Ini': '1', Terlambat: '1' });
+    expect(statsIn(dashboard)).toEqual({ 'Total Koleksi': '2', 'Anggota Terdaftar': '1', 'Peminjaman Hari Ini': '1', Terlambat: '1' });
     expect(dashboard).toContain('3 Jan 2026 WIB');
     expect(dashboard).toContain('Jatuh tempo 25 Des 2025 WIB');
     expect(dashboard).toContain('Denda belum tersedia');
     expect(dashboard).not.toContain('Rp ');
     const report = await (await request('/laporan')).text();
     expect(statsIn(report)).toEqual({ 'Total Peminjaman': '3', Dikembalikan: '1', 'Pinjaman Aktif': '2', Terlambat: '1' });
+    expect(report).toContain('<h2 class="print-only">Perpus &lt;Sahabat&gt;</h2>');
+    expect(report).toContain('@media screen{.print-only{display:none}}');
     expect(report).toContain('Tenggat Lama');
     expect(report).not.toContain('Tenggat Baru');
 
@@ -254,8 +330,8 @@ test('active loan title and copy stay visible apart from the 20 most recent retu
   const { request } = await setup(store);
   await addMember(request);
   const borrowed = await store.addRecord({ title: 'Buku Masih Dipinjam', author: 'Penulis', kind: 'book', copies: 2 });
+  const returned = await addLoanBook(store);
   const data = await store.exportAll();
-  const returned = data.records.find(r => r.title === 'Contoh Buku Demo');
   const memberId = data.members[0].id;
   const borrowedCopy = `${borrowed.id}:2`;
   data.loans = [
@@ -322,7 +398,7 @@ test('circulation banners and rows pair same-name members with the correct card 
 }));
 
 async function checkRestore(store, reopen, { request, cookie }) {
-  const record = (await store.listRecords()).find(r => r.title === 'Contoh Buku Demo');
+  const record = await addLoanBook(store);
   const copy = `${record.id}:1`;
   const checkout = await loanToken(request, copy);
   expect((await commit(request, checkout)).status).toBe(303);
@@ -368,7 +444,7 @@ test('restore validates references and active copies atomically, supports old ba
 test('partial circulation restores leave active and returned loans, config, and generation unchanged', () => withFile(async store => {
   const { request } = await setup(store);
   await addMember(request);
-  const copy = `${(await store.listRecords())[0].id}:1`;
+  const copy = `${(await addLoanBook(store)).id}:1`;
   expect((await commit(request, await loanToken(request, copy))).status).toBe(303);
   expect((await commit(request, await returnToken(request, copy))).status).toBe(303);
   expect((await commit(request, await loanToken(request, copy))).status).toBe(303);
@@ -400,7 +476,7 @@ test('partial circulation restores leave active and returned loans, config, and 
 test('confirmed profile reset preserves circulation data and updates the public landing', () => withFile(async store => {
   const { app, request } = await setup(store);
   await addMember(request);
-  const copy = `${(await store.listRecords())[0].id}:1`;
+  const copy = `${(await addLoanBook(store)).id}:1`;
   expect((await commit(request, await loanToken(request, copy))).status).toBe(303);
   const before = (await backup(request)).data;
 
@@ -414,7 +490,7 @@ test('confirmed profile reset preserves circulation data and updates the public 
 test('FileStore serializes competing confirms and rejects an expired preview', () => withFile(async store => {
   const { request } = await setup(store);
   await addMember(request);
-  const copy = `${(await store.listRecords())[0].id}:1`;
+  const copy = `${(await addLoanBook(store)).id}:1`;
   const expires = await loanToken(request, copy);
   jest.useFakeTimers({ now: Date.now() + 5 * 60_000 + 1000 });
   try { expect((await commit(request, expires)).status).toBe(409); }
@@ -429,7 +505,7 @@ test('FileStore serializes competing confirms and rejects an expired preview', (
 test('expired return confirmation keeps return scan mode and rescan closes the same loan', () => withFile(async store => {
   const { request } = await setup(store);
   await addMember(request);
-  const copy = `${(await store.listRecords())[0].id}:1`;
+  const copy = `${(await addLoanBook(store)).id}:1`;
   expect((await commit(request, await loanToken(request, copy))).status).toBe(303);
   const [loan] = (await store.circulationSnapshot()).loans;
   const pending = await returnToken(request, copy);

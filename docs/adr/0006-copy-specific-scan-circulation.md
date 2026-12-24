@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-23
 - **Deciders:** Project maintainers
-- **Amended by:** [ADR-0008](0008-arena-b-ui.md) for public catalog visibility and reporting only
+- **Amended by:** [ADR-0008](0008-arena-b-ui.md) for public catalog visibility, installer demo checkout eligibility, and reporting
 
 ## Context
 

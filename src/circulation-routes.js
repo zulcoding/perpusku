@@ -77,7 +77,7 @@ export function registerCirculationRoutes(app, { store, guard, layout, sign, mat
     try {
       if (mode === 'pinjam' && !member) throw new CirculationError(404, 'Anggota tidak ditemukan.');
       if (mode === 'pinjam' && form.book === undefined) return c.redirect(scanPath(mode, member), 303);
-      const { record, copyNumber } = resolveCopy(snapshot.records, form.book);
+      const { record, copyNumber } = resolveCopy(snapshot.records, form.book, { returning: mode === 'kembali' });
       const active = activeLoan(snapshot.loans, record.id, copyNumber);
       if (mode === 'pinjam' && active) throw new CirculationError(409, 'Eksemplar ini sedang dipinjam.');
       if (mode === 'kembali' && !active) throw new CirculationError(409, 'Tidak ada pinjaman aktif untuk eksemplar ini.');
