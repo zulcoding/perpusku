@@ -19,7 +19,8 @@ const requiredTokens = [
 const modeTokens = ['bg', 'surface', 'text', 'muted', 'border', 'accent', 'danger'];
 const inlineCss = html => html.match(/<style>([\s\S]+?)<\/style>/)?.[1];
 const cssDeclarations = block => Object.fromEntries([...block.matchAll(/--([\w-]+):\s*([^;]+)(?:;|$)/g)].map(([, name, value]) => [name, value.trim()]));
-const paletteBlocks = theme => theme.tokens.trim().split('\n@media screen{');
+import { compileThemeTokens } from '../src/themes/package.js';
+const paletteBlocks = theme => compileThemeTokens(theme.package).trim().split('@media screen{');
 const palette = css => cssDeclarations(css.slice(css.indexOf('{') + 1, css.indexOf('}')));
 const luminance = hex => {
   expect(hex).toMatch(/^#[0-9a-f]{6}$/i);

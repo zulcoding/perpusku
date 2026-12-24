@@ -25,3 +25,4 @@ Minor implementation details do not require an ADR. A decision does when it chan
 - [ADR-0009: Hybrid multi-theme presentation](0009-multi-theme-presentation.md)
 - [ADR-0010: One origin guard for every POST](0010-post-csrf-guard.md)
 - [ADR-0011: Code 128 print labels and member cards](0011-code128-print-labels.md)
+- [ADR-0012: Theme package schema, validator, and renderer decoupling (MCP slice 1)](0012-theme-package-mcp-slice1.md)

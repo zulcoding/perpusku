@@ -4,7 +4,7 @@ import { copiesView } from './circulation-ui.js';
 import { ddcClassLabel, ddcClassOf, isDdcClass } from './ddc-ui.js';
 import { validDocumentUrl } from './book-import.js';
 import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
-import { resolveTheme } from './themes/index.js';
+import { heroVariant, resolveTheme } from './themes/index.js';
 import { esc, icon, initials, numberLabel, publicFooter, publicHeader, shell, siteFrame } from './ui.js';
 
 const titleOrder = (a, b) => a.title.localeCompare(b.title, 'id') || a.author.localeCompare(b.author, 'id') || a.id.localeCompare(b.id);
@@ -82,7 +82,7 @@ export function catalogView(items, query, staff, secret = '') {
 
 export function publicCatalog(cfg, content) {
   const intro = '<p class="eyebrow">Katalog Publik</p><h1>Jelajahi Koleksi</h1><p class="text2">Cari bacaan dan lihat ketersediaannya di perpustakaan.</p>';
-  const editorial = resolveTheme(cfg.theme).id === 'editorial';
+  const editorial = heroVariant(resolveTheme(cfg.theme)) === 'editorial';
   return shell('Katalog', siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content${editorial ? ' editorial-catalog' : ''}" id="content">${editorial ? `<div class="editorial-catalog-intro">${intro}</div>` : intro}${content}</main>${publicFooter(cfg)}`), cfg.theme);
 }
 
@@ -119,6 +119,6 @@ export function bookDetail(cfg, item, related = []) {
   <section><h2>Sitasi</h2><textarea readonly rows="3" style="width:100%;padding:.7rem" aria-label="Sitasi siap salin">${esc(citationFor(b))}</textarea></section>
   </div></article>
   ${related.length ? `<section style="margin-top:1.5rem"><h2>Koleksi Terkait</h2>${bookGrid(related, { secret: cfg.appSecret })}</section>` : ''}`;
-  const editorial = resolveTheme(cfg.theme).id === 'editorial';
+  const editorial = heroVariant(resolveTheme(cfg.theme)) === 'editorial';
   return shell(b.title, siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content${editorial ? ' editorial-catalog' : ''}" id="content">${content}</main>${publicFooter(cfg)}`), cfg.theme);
 }

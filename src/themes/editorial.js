@@ -1,12 +1,22 @@
 const BRAND = '#92541e';
 
-const tokens = `
-html[data-theme=editorial]{color-scheme:light;--bg:#f7f1e5;--surface:#fffdf7;--surface2:#f3e9d8;--text:#241a12;--text2:#635143;--muted:#74614e;--border:#e4d6bf;--control-border:#9f8569;--brand:${BRAND};--on-brand:#fff7ea;--brand-muted:#f7e6d2;--accent:#92541e;--accent-soft:#f3e5cb;--accent-text:#784517;--danger:#9b2d25;--danger-soft:#fae8e3;--warn:#814719;--warn-soft:#f8e6cb;--available:#315c47;--available-soft:#e7efe1;--rule:#a56836;--shelf:#4a2f18;--shadow:0 10px 30px #5a3c1414;
-  --font-body:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--font-display:Georgia,"Times New Roman",serif;--font-mono:ui-monospace,monospace;--text-base:16px;--line-base:1.55;
-  --space-xs:.5rem;--space-sm:.75rem;--space-md:1rem;--radius:10px;--radius-sm:7px;--radius-lg:14px
-}
-@media screen{html[data-theme=editorial][data-color-mode=dark]{color-scheme:dark;--bg:#221a14;--surface:#2d221a;--surface2:#382a20;--text:#fbf0df;--text2:#e4cfb8;--muted:#cfb79e;--border:#5f4936;--control-border:#a98b6d;--accent:#edb579;--accent-text:#f2bf89;--accent-soft:#473225;--brand:#f2bf89;--on-brand:#2b1a0f;--brand-muted:#4c2d1a;--danger:#ffc4b9;--danger-soft:#4b2b24;--warn:#ffce98;--warn-soft:#4c3422;--available:#c4e7ce;--available-soft:#2b4033;--rule:#bb8a5d;--shelf:#785237;--shadow:0 10px 30px #0004}}
-`;
+const themePackage = {
+  schema: 'perpusku-theme/1', id: 'editorial', name: 'Editorial Klasik', version: '1.0.0',
+  author: 'PustakaKu', description: 'Krem kertas, tipografi serif, dan rak buku yang menampilkan koleksi perpustakaan.',
+  tokens: {
+    light: { bg: '#f7f1e5', surface: '#fffdf7', ink: '#241a12', muted: '#74614e', border: '#e4d6bf', brand: '#92541e', onBrand: '#fff7ea', brandSoft: '#f7e6d2', accent: '#92541e', hero: '#4a2f18', onHero: '#fff7ea' },
+    dark: { bg: '#221a14', surface: '#2d221a', ink: '#fbf0df', muted: '#cfb79e', border: '#5f4936', brand: '#f2bf89', onBrand: '#2b1a0f', brandSoft: '#4c2d1a', accent: '#edb579', hero: '#382a20', onHero: '#fbf0df' },
+    typography: { display: 'serif', body: 'sans', scale: 'regular', headingWeight: 700 },
+    shape: { radius: 10, cardRadius: 14, button: 'rounded', shadow: 'soft', density: 'regular' },
+  },
+  blocks: {
+    nav: { variant: 'topbar' },
+    hero: { variant: 'editorial', art: 'books-shelf', align: 'left', search: 'box' },
+    stats: { variant: 'strip' }, featured: { variant: 'grid-cover', count: 6 }, visit: { variant: 'card' },
+  },
+  order: ['hero', 'stats', 'featured', 'visit'],
+  components: { bookCard: 'cover-first', badge: 'soft', tabs: 'underline' },
+};
 
 const overrides = `
 h1,h2,h3,.brand,.stat .num,.theme-picker legend{font-family:var(--font-display);letter-spacing:-.025em}
@@ -42,6 +52,6 @@ export const editorial = Object.freeze({
   description: 'Krem kertas, tipografi serif, dan rak buku yang menampilkan koleksi perpustakaan.',
   layout: 'topbar',
   themeColor: BRAND,
-  tokens,
+  package: themePackage,
   overrides,
 });
