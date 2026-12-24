@@ -96,6 +96,17 @@ test('closed schema rejects css/unknown keys, bad enums, URLs and newer schema',
   expect(THEME_SCHEMA).toBe('perpusku-theme/1');
 });
 
+test('prototype-named blocks from parsed JSON do not bypass the closed schema', () => {
+  for (const name of ['constructor', 'toString', '__proto__']) {
+    const base = example();
+    const pkg = JSON.parse(JSON.stringify(base));
+    pkg.blocks = JSON.parse(`${JSON.stringify(base.blocks).slice(0, -1)},"${name}":{"css":"anything"}}`);
+    const result = validateThemePackage(pkg);
+    expect(result.ok, name).toBe(false);
+    expect(messages(result).join('\n')).toContain(`$.blocks.${name}: unknown block`);
+  }
+});
+
 test('contrast pairs are enforced in both modes with pair and ratio in the error', () => {
   expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 1);
   const washed = example();

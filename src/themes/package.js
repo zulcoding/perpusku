@@ -98,7 +98,7 @@ export function validateThemePackage(input, { allowBuiltinIds = false } = {}) {
       if (!allowed.includes(key)) fail(`${path}.${key}`, 'unknown key (closed schema)', `remove it; allowed keys: ${allowed.join(', ')}`);
     }
     for (const key of allowed) {
-      if (!(key in obj)) fail(`${path}.${key}`, 'missing required key', `add ${key}`);
+      if (!Object.hasOwn(obj, key)) fail(`${path}.${key}`, 'missing required key', `add ${key}`);
     }
     return true;
   };
@@ -180,13 +180,13 @@ export function validateThemePackage(input, { allowBuiltinIds = false } = {}) {
   };
   if (isObject(input.blocks)) {
     for (const key of Object.keys(input.blocks)) {
-      if (!(key in blockKeys)) fail(`$.blocks.${key}`, 'unknown block', `allowed blocks: ${Object.keys(blockKeys).join(', ')}`);
+      if (!Object.hasOwn(blockKeys, key)) fail(`$.blocks.${key}`, 'unknown block', `allowed blocks: ${Object.keys(blockKeys).join(', ')}`);
     }
     for (const block of ['nav', ...REQUIRED_BLOCKS]) {
-      if (!(block in input.blocks)) fail(`$.blocks.${block}`, 'missing required block', `add blocks.${block}`);
+      if (!Object.hasOwn(input.blocks, block)) fail(`$.blocks.${block}`, 'missing required block', `add blocks.${block}`);
     }
     for (const [block, allowed] of Object.entries(blockKeys)) {
-      if (!(block in input.blocks)) continue;
+      if (!Object.hasOwn(input.blocks, block)) continue;
       if (!keys(input.blocks[block], allowed, `$.blocks.${block}`)) continue;
       for (const field of allowed) {
         if (field === 'count') intRange(input.blocks.featured.count, '$.blocks.featured.count', 4, 12);
@@ -216,7 +216,7 @@ export function validateThemePackage(input, { allowBuiltinIds = false } = {}) {
     }
     if (isObject(input.blocks)) {
       for (const block of CONTENT_BLOCKS) {
-        const defined = block in input.blocks;
+        const defined = Object.hasOwn(input.blocks, block);
         const listed = seen.has(block);
         if (defined && !listed) fail(`$.blocks.${block}`, `block is defined but absent from order`, `add "${block}" to order or remove blocks.${block}; defined-but-unlisted blocks are never silently ignored`);
         if (listed && !defined) fail(`$.order`, `"${block}" is listed in order but blocks.${block} is missing`, `define blocks.${block} or remove it from order`);
