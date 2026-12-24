@@ -14,6 +14,10 @@ CLIENT="${BIN}mariadb"; command -v "$CLIENT" >/dev/null || CLIENT="${BIN}mysql"
 for c in "$MARIADBD" "$INSTALL_DB" "$CLIENT"; do
   command -v "$c" >/dev/null || { echo "missing $c (set MARIADB_HOME)"; exit 1; }
 done
+# Server execs from inside datadir: pin its resolved path absolute (relative
+# PATH entries would otherwise re-resolve against datadir).
+MARIADBD="$(command -v "$MARIADBD")"
+case "$MARIADBD" in /*) ;; *) MARIADBD="$PWD/$MARIADBD" ;; esac
 
 mkdir -p .tmp
 DATADIR="$(mktemp -d "$PWD/.tmp/pk-maria.XXXXXX")"
@@ -40,12 +44,12 @@ trap 'exit 143' TERM
   --bind-address=127.0.0.1 --pid-file="$DATADIR/mysql.pid" --skip-grant-tables=0) &
 PID=$!
 for _ in $(seq 1 50); do [ -S "$SOCK" ] && break; sleep 0.2; done
-"$CLIENT" --socket="$SOCK" -uroot -e \
+"$CLIENT" --no-defaults --protocol=SOCKET --socket="$SOCK" -uroot -e \
   "CREATE DATABASE perpusku_test; CREATE USER 'perpusku_test'@'127.0.0.1' IDENTIFIED BY 'perpusku_test';
    GRANT ALL ON perpusku_test.* TO 'perpusku_test'@'127.0.0.1'; FLUSH PRIVILEGES;"
 # Bind TCP target to this instance: fail closed if port answers from another
 # server (e.g. inherited skip-networking would leave TCP to a stale instance).
-TCP_DATADIR="$(MYSQL_PWD=perpusku_test "$CLIENT" -h127.0.0.1 -P"$PORT" -uperpusku_test -N -e 'SELECT @@datadir')"
+TCP_DATADIR="$(MYSQL_PWD=perpusku_test "$CLIENT" --no-defaults --protocol=TCP -h127.0.0.1 -P"$PORT" -uperpusku_test -N -e 'SELECT @@datadir')"
 [ "${TCP_DATADIR%/}" = "$DATADIR" ] || { echo "TCP port $PORT datadir '$TCP_DATADIR' != '$DATADIR'; refusing"; exit 1; }
 export TEST_MARIADB_URL="mysql://perpusku_test:perpusku_test@127.0.0.1:$PORT/perpusku_test?connectTimeout=5000"
 bun scripts/check-mariadb.js
