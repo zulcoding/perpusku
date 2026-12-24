@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDemoRecord } from './demo-record.js';
 
 export const LOAN_DAYS = 14;
 const DAY_MS = 86400000;
@@ -23,7 +24,9 @@ export class CirculationError extends Error {
 }
 
 // An ISBN identifies a title, never a specific copy of a multi-copy title.
-export function resolveCopy(records, value) {
+export function resolveCopy(records, value, { returning = false } = {}) {
+  // Legacy demo books may still have an open loan to return.
+  const canScan = record => isBook(record) && (returning || !isDemoRecord(record));
   const code = typeof value === 'string' ? value.trim() : '';
   if (!code || code.length > 96) throw new CirculationError(400, 'Pindai atau ketik kode buku yang valid.');
   const separator = code.lastIndexOf(':');
@@ -31,11 +34,11 @@ export function resolveCopy(records, value) {
     const record = records.find(r => r.id === code.slice(0, separator));
     const ordinal = code.slice(separator + 1);
     const copyNumber = Number(ordinal);
-    if (/^[1-9]\d*$/.test(ordinal) && validCopy(record, copyNumber)) return { record, copyNumber };
+    if (/^[1-9]\d*$/.test(ordinal) && validCopy(record, copyNumber) && canScan(record)) return { record, copyNumber };
   } else {
     const isbn = isbnCode(code);
     if (/^(?:\d{9}[\dX]|\d{13})$/.test(isbn)) {
-      const matches = records.filter(r => isBook(r) && isbnCode(r.isbn) === isbn);
+      const matches = records.filter(r => canScan(r) && isbnCode(r.isbn) === isbn);
       if (matches.length > 1 || (matches.length === 1 && copiesOf(matches[0]) > 1)) {
         throw new CirculationError(409, 'ISBN ini tidak menunjuk satu eksemplar. Gunakan kode eksemplar dari Katalog.');
       }
@@ -62,7 +65,8 @@ export function checkoutCopy(data, { loanId, memberId, recordId, copyNumber, cop
   }
   if (data.loans.some(l => l.id === loanId)) throw new CirculationError(409, 'Peminjaman ini sudah diproses. Pindai ulang untuk peminjaman baru.');
   if (!data.members.some(m => m.id === memberId)) throw new CirculationError(404, 'Anggota tidak ditemukan.');
-  if (!validCopy(data.records.find(r => r.id === recordId), copyNumber)) throw new CirculationError(404, 'Kode buku tidak ditemukan di koleksi.');
+  const record = data.records.find(r => r.id === recordId);
+  if (!validCopy(record, copyNumber) || isDemoRecord(record)) throw new CirculationError(404, 'Kode buku tidak ditemukan di koleksi.');
   if (activeLoan(data.loans, recordId, copyNumber)) throw new CirculationError(409, 'Eksemplar ini sedang dipinjam.');
   if (data.loans.filter(l => l.recordId === recordId && l.copyNumber === copyNumber).length !== copyVersion) {
     throw new CirculationError(409, 'Riwayat eksemplar berubah. Pindai ulang buku.');

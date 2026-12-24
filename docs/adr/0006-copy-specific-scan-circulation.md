@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-23
 - **Deciders:** Project maintainers
+- **Amended by:** [ADR-0008](0008-arena-b-ui.md) for public catalog visibility, installer demo checkout eligibility, and reporting
 
 ## Context
 
@@ -16,7 +17,7 @@ The catalog stores bibliographic records and an aggregate copy count. An ISBN id
 - Use one active loan per copy, retain returns in history, and assign a fixed 14-day duration. Store timestamps in UTC; display dates in WIB. Profiles do not change loan rules in this slice.
 - Retain the existing FileStore and MySQL store. FileStore writes circulation and restore in the same serialized, atomic replacement path and remains single-process. SQL uses InnoDB, a config-row lock for circulation versus restore, and unique keys for card codes and active copies. Related lists and SQL backups read a consistent snapshot. A persisted internal revision changes on restore and invalidates outstanding forms and previews, including across restart or another SQL pool.
 - Backups add `members` and `loans`. Reject orphaned references, invalid copies or dates, and duplicate active loans before replacing data. Old backups omit both arrays and restore them as empty. The internal revision is not exported. Do not run an older writer against a circulation-enabled database; preserve a current backup before rollback.
-- After installation, signed-out `/` is an Arena-themed public landing page (library profile, contact and visiting details, staff sign-in). Dashboard, member details, records, circulation, and backups are staff-only. The uninstalled root still goes to the installer. Public OPAC search and live reports are outside this decision.
+- After installation, signed-out `/` is an Arena-themed public landing page (library profile, contact and visiting details, staff sign-in). Dashboard, member details, circulation, backups, and catalog management are staff-only. The uninstalled root still goes to the installer. Public OPAC search and live reports were outside this decision and are covered by ADR-0008.
 
 ## Alternatives considered
 
@@ -26,4 +27,4 @@ The catalog stores bibliographic records and an aggregate copy count. An ISBN id
 
 ## Verification and follow-up
 
-`bun test` exercises the staff boundary, real HTTP form flow, scan errors, replay/stale confirmations, file persistence, and validation/restore. Set `CIRCULATION_TEST_MYSQL_URL` to a dedicated empty disposable database to exercise the MySQL adapter, including a two-pool checkout race. Production hosting, physical scanner hardware, inventory labels, renewals, holds, fines, and live reports remain unverified or out of scope.
+`bun test` exercises the staff boundary, real HTTP form flow, scan errors, replay/stale confirmations, file persistence, and validation/restore. Set `CIRCULATION_TEST_MYSQL_URL` to a dedicated empty disposable database to exercise the MySQL adapter, including a two-pool checkout race. Production hosting, physical scanner hardware, inventory labels, renewals, holds, and fines remain unverified or out of scope.
