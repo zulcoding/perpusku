@@ -9,7 +9,7 @@ const senja = () => ({
   schema: 'perpusku-theme/1', id: 'senja-pustaka', name: 'Senja Pustaka', version: '1.0.0',
   author: 'model/user label', description: 'Contoh dari dokumen desain.',
   tokens: {
-    light: { bg: '#fbf1e7', surface: '#fffaf4', ink: '#3a2118', muted: '#8a6552', border: '#efd9c4', brand: '#b5502a', onBrand: '#fff6ec', brandSoft: '#f7e0cd', accent: '#e9a13b', hero: '#8f3c1e', onHero: '#fff3e4' },
+    light: { bg: '#fbf1e7', surface: '#fffaf4', ink: '#3a2118', muted: '#8a6552', border: '#efd9c4', brand: '#a3441f', onBrand: '#fff6ec', brandSoft: '#f7e0cd', accent: '#e9a13b', hero: '#8f3c1e', onHero: '#fff3e4' },
     dark: { bg: '#241611', surface: '#312016', ink: '#f7e8da', muted: '#d8bda6', border: '#5a3d2c', brand: '#f0a878', onBrand: '#33190c', brandSoft: '#4a2c1c', accent: '#e9a13b', hero: '#3a2013', onHero: '#f7e8da' },
     typography: { display: 'serif', body: 'sans', scale: 'regular', headingWeight: 700 },
     shape: { radius: 14, cardRadius: 18, button: 'pill', shadow: 'soft', density: 'regular' },
@@ -80,6 +80,39 @@ test('contrast pair map rejects unreadable text, same-color badge and weak brand
   expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 5);
   const badHex = senja(); badHex.tokens.light.bg = 'red';
   expect(codes(validateThemePackage(badHex))).toContain('tokens.light.bg:invalid_color');
+});
+
+test('prototype-named blocks from parsed JSON do not bypass the closed schema', () => {
+  for (const name of ['constructor', 'toString', '__proto__']) {
+    const base = senja();
+    const pkg = JSON.parse(JSON.stringify(base));
+    pkg.blocks = JSON.parse(`${JSON.stringify(base.blocks).slice(0, -1)},"${name}":{"css":"anything"}}`);
+    const result = validateThemePackage(pkg);
+    expect(result.ok, name).toBe(false);
+    expect(codes(result)).toContain(`blocks.${name}:unknown_key`);
+  }
+});
+
+test('accent-text contrast: dark accent and light brand are text, not decoration', () => {
+  const darkAccent = senja(); darkAccent.tokens.dark.accent = darkAccent.tokens.dark.bg;
+  const darkResult = validateThemePackage(darkAccent);
+  expect(codes(darkResult)).toContain('tokens.dark.accent:contrast');
+  expect(darkResult.contrast.find(pair => pair.pair === 'accent/bg' && pair.mode === 'dark').pass).toBe(false);
+  // Light brand between 3:1 and 4.5:1 passes the indicator pair but must
+  // fail as --accent-text on bg/surface/brandSoft.
+  const weakTextBrand = senja();
+  weakTextBrand.tokens.light.brand = '#bd7443';
+  weakTextBrand.tokens.light.onBrand = '#241611';
+  const lightResult = validateThemePackage(weakTextBrand);
+  expect(lightResult.contrast.find(pair => pair.pair === 'brand/bg' && pair.mode === 'light').pass).toBe(false);
+  expect(codes(lightResult)).toContain('tokens.light.brand:contrast');
+  // Hero-lead and brand-muted compile from validated onHero/onBrand pairs.
+  const css = compileThemeTokens(senja());
+  expect(css).toContain('--brand-muted:#fff6ec');
+  for (const theme of THEMES) {
+    if (theme.id !== 'editorial') expect(theme.overrides).toContain('.hero-lead{');
+    if (theme.id !== 'editorial') expect(theme.overrides).not.toContain('color:var(--brand-muted)');
+  }
 });
 
 test('compiler emits only validated values plus the fixed semantic palette', () => {

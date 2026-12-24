@@ -34,7 +34,11 @@ Slice 1 only — no MCP server, no draft store, no approval UI yet:
 - Contrast pair map is renderer-defined: text pairs (ink/bg, ink/surface,
   muted/bg, muted/surface, onBrand/brand, onHero/hero, ink/brandSoft) need
   AA 4.5 in both modes; the brand focus/control indicator needs 3:1 on bg and
-  surface. Accent is decorative only and carries no pair. Semantic
+  surface. `--accent-text` compiles from brand (light) / accent (dark), so
+  brand/bg, brand/surface, brand/brandSoft (light) and accent/bg,
+  accent/surface, accent/brandSoft (dark) are text pairs too; accent is
+  otherwise decorative. `--brand-muted` compiles from onBrand and
+  hero-lead text uses onHero, covered by onBrand/brand and onHero/hero. Semantic
   danger/warn/available surfaces use a fixed internal palette isolated from
   theme tokens, so a theme can never make a login error unreadable; there are
   deliberately no danger/warn theme tokens.
@@ -55,7 +59,8 @@ Slice 1 only — no MCP server, no draft store, no approval UI yet:
 - `RENDERER_VERSION = 1` is exported for the draft/apply records in slice 3.
 
 Known visual deltas from compiling tokens instead of hand-written strings:
-derived vars (`surface2`/`brand-muted`/`accent-soft` from `brandSoft`,
+derived vars (`surface2`/`accent-soft` from `brandSoft`, `brand-muted`
+from `onBrand`,
 `text2`/`control-border` from `muted`, `accent-text` from brand/accent,
 `rule` from accent, `gold` from onHero), Lontar/Arunika dark-mode brand
 lightened so the brand indicator passes 3:1 on dark bg, and shorter font

@@ -14,13 +14,21 @@ const SEMVER = /^\d+\.\d+\.\d+$/;
 
 // Renderer-defined contrast pair map: every foreground/background pair the
 // renderer can emit from theme tokens. Text pairs need AA 4.5, the brand
-// focus/control indicator needs 3. Accent is decorative only (never text or
-// a focus ring), so it carries no pair. Semantic danger/warn/available
-// surfaces are a fixed internal palette below, never theme-controlled.
+// focus/control indicator needs 3. --accent-text compiles from brand in
+// light mode and accent in dark mode (links, eyebrows, badges, stats), so
+// both carry text pairs against bg/surface/brandSoft in their mode; accent
+// itself is otherwise decorative. --brand-muted compiles from onBrand and
+// hero-lead text uses onHero, so those paths are covered by onBrand/brand
+// and onHero/hero. Semantic danger/warn/available surfaces are a fixed
+// internal palette below, never theme-controlled.
 const TEXT_PAIRS = [
   ['ink', 'bg'], ['ink', 'surface'], ['muted', 'bg'], ['muted', 'surface'],
   ['onBrand', 'brand'], ['onHero', 'hero'], ['ink', 'brandSoft'],
 ];
+const TEXT_PAIRS_BY_MODE = {
+  light: [['brand', 'bg'], ['brand', 'surface'], ['brand', 'brandSoft']],
+  dark: [['accent', 'bg'], ['accent', 'surface'], ['accent', 'brandSoft']],
+};
 const NON_TEXT_PAIRS = [['brand', 'bg'], ['brand', 'surface']];
 
 const ENUMS = {
@@ -79,7 +87,7 @@ export function validateThemePackage(pkg, { builtin = false } = {}) {
       if (!keys.includes(key)) fail(path ? `${path}.${key}` : key, 'unknown_key', `remove ${key}; allowed: ${keys.join(', ')}`);
     }
     for (const key of keys) {
-      if (!(key in obj)) fail(path ? `${path}.${key}` : key, 'missing_key', `${key} is required`);
+      if (!Object.hasOwn(obj, key)) fail(path ? `${path}.${key}` : key, 'missing_key', `${key} is required`);
     }
     return true;
   };
@@ -112,7 +120,7 @@ export function validateThemePackage(pkg, { builtin = false } = {}) {
         const value = pkg.tokens[mode][key];
         if (typeof value !== 'string' || !HEX.test(value)) fail(`tokens.${mode}.${key}`, 'invalid_color', 'hex color only, #rgb or #rrggbb');
       }
-      for (const [pairs, required] of [[TEXT_PAIRS, 4.5], [NON_TEXT_PAIRS, 3]]) {
+      for (const [pairs, required] of [[TEXT_PAIRS, 4.5], [TEXT_PAIRS_BY_MODE[mode], 4.5], [NON_TEXT_PAIRS, 3]]) {
         for (const [fg, bg] of pairs) {
           const [f, b] = [pkg.tokens[mode][fg], pkg.tokens[mode][bg]];
           if (typeof f !== 'string' || typeof b !== 'string' || !HEX.test(f) || !HEX.test(b)) continue;
@@ -135,13 +143,13 @@ export function validateThemePackage(pkg, { builtin = false } = {}) {
   const blockKeys = { nav: ['variant'], hero: ['variant', 'art', 'align', 'search'], stats: ['variant'], featured: ['variant', 'count'], visit: ['variant'] };
   if (isObject(pkg.blocks)) {
     for (const key of Object.keys(pkg.blocks)) {
-      if (!(key in blockKeys)) fail(`blocks.${key}`, 'unknown_key', `allowed blocks: ${Object.keys(blockKeys).join(', ')}`);
+      if (!Object.hasOwn(blockKeys, key)) fail(`blocks.${key}`, 'unknown_key', `allowed blocks: ${Object.keys(blockKeys).join(', ')}`);
     }
     for (const key of ['nav', ...REQUIRED_BLOCKS]) {
-      if (!(key in pkg.blocks)) fail(`blocks.${key}`, 'missing_key', `blocks.${key} is required${key === 'nav' ? ' (fixed chrome, always rendered)' : ''}`);
+      if (!Object.hasOwn(pkg.blocks, key)) fail(`blocks.${key}`, 'missing_key', `blocks.${key} is required${key === 'nav' ? ' (fixed chrome, always rendered)' : ''}`);
     }
     for (const [key, keys] of Object.entries(blockKeys)) {
-      if (key in pkg.blocks && closed(pkg.blocks[key], `blocks.${key}`, keys) && key === 'featured') {
+      if (Object.hasOwn(pkg.blocks, key) && closed(pkg.blocks[key], `blocks.${key}`, keys) && key === 'featured') {
         const count = pkg.blocks.featured.count;
         if (!Number.isInteger(count) || count < 4 || count > 12) fail('blocks.featured.count', 'out_of_range', 'count must be an integer 4..12');
       }
@@ -162,10 +170,10 @@ export function validateThemePackage(pkg, { builtin = false } = {}) {
     }
     if (isObject(pkg.blocks)) {
       for (const key of ORDERABLE) {
-        if (key in pkg.blocks && !pkg.order.includes(key)) {
+        if (Object.hasOwn(pkg.blocks, key) && !pkg.order.includes(key)) {
           fail(`blocks.${key}`, 'unlisted_block', `${key} is defined but absent from order; list it or remove the block`);
         }
-        if (!(key in pkg.blocks) && pkg.order.includes(key)) {
+        if (!Object.hasOwn(pkg.blocks, key) && pkg.order.includes(key)) {
           fail(`blocks.${key}`, 'missing_key', `order lists ${key} but blocks.${key} is not defined`);
         }
       }
@@ -202,7 +210,7 @@ const SEMANTIC = {
 };
 
 function modeVars(colors, mode) {
-  return `--bg:${colors.bg};--surface:${colors.surface};--surface2:${colors.brandSoft};--text:${colors.ink};--text2:${colors.muted};--muted:${colors.muted};--border:${colors.border};--control-border:${colors.muted};--brand:${colors.brand};--on-brand:${colors.onBrand};--brand-muted:${colors.brandSoft};--accent:${colors.accent};--accent-soft:${colors.brandSoft};--accent-text:${mode === 'dark' ? colors.accent : colors.brand};--rule:${colors.accent};--shelf:${colors.hero};--hero-bg:${colors.hero};--on-hero:${colors.onHero};--gold:${colors.onHero};${SEMANTIC[mode]}`;
+  return `--bg:${colors.bg};--surface:${colors.surface};--surface2:${colors.brandSoft};--text:${colors.ink};--text2:${colors.muted};--muted:${colors.muted};--border:${colors.border};--control-border:${colors.muted};--brand:${colors.brand};--on-brand:${colors.onBrand};--brand-muted:${colors.onBrand};--accent:${colors.accent};--accent-soft:${colors.brandSoft};--accent-text:${mode === 'dark' ? colors.accent : colors.brand};--rule:${colors.accent};--shelf:${colors.hero};--hero-bg:${colors.hero};--on-hero:${colors.onHero};--gold:${colors.onHero};${SEMANTIC[mode]}`;
 }
 
 // Compiles a validated package to token CSS. Callers must validate first;
