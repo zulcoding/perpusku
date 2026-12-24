@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { assertStoreContract } from '../src/storage/contracts.js';
 import { FileStore, hashPw, MySqlStore } from '../src/store.js';
 
+/** @param {import('../src/storage/contracts.js').CatalogRecord[]} records */
+const recordsById = records => [...records].sort((a, b) => a.id.localeCompare(b.id));
+
 /** @param {() => unknown} open */
 async function characterizeStore(open) {
   const store = assertStoreContract(open());
@@ -32,7 +35,8 @@ async function characterizeStore(open) {
   const record = await store.addRecord(fields, instanceGen);
   expect(record).toEqual({ ...fields, id: record.id });
   expect(typeof record.id).toBe('string');
-  expect(await store.importRecords([{ ...fields, _row: 2 }, { ...demo, title: 'Buku Impor', copies: 1, _row: 3 }], instanceGen))
+  const importFields = { title: 'Buku Impor', author: 'Tim', kind: 'book', copies: 1 };
+  expect(await store.importRecords([{ ...fields, _row: 2 }, { ...importFields, _row: 3 }], instanceGen))
     .toEqual({ inserted: 1, skipped: [{ row: 2, reason: 'duplikat ISBN atau judul/pengarang' }] });
 
   const { revision } = await store.circulationSnapshot();
@@ -47,19 +51,22 @@ async function characterizeStore(open) {
   const returned = await store.checkin(loan.id, revision);
   expect(typeof returned.returnedAt).toBe('string');
   expect(returned).toEqual({ ...loan, returnedAt: returned.returnedAt });
+  // Use a fresh loan ID so this checks the stale copy version, not loan ID replay.
+  await expect(store.checkout({ ...request, loanId: randomUUID() }, revision)).rejects.toMatchObject({ status: 409 });
 
   const reopened = assertStoreContract(open());
-  const records = await reopened.listRecords();
+  const records = recordsById(await reopened.listRecords());
   expect(records).toHaveLength(3);
   expect(records.find(r => r.id === record.id)).toMatchObject(record);
-  expect(records.find(r => r.title === 'Buku Impor')).toMatchObject({ ...demo, title: 'Buku Impor', copies: 1 });
-  expect(await reopened.circulationSnapshot()).toEqual({ records, members: [member], loans: [returned], revision });
+  expect(records.find(r => r.title === importFields.title)).toMatchObject(importFields);
+  const snapshot = await reopened.circulationSnapshot();
+  expect({ ...snapshot, records: recordsById(snapshot.records) }).toEqual({ records, members: [member], loans: [returned], revision });
   const backup = await reopened.exportAll();
-  expect(backup).toEqual({ config: { ...config, address: 'Jl. Uji' }, records, members: [member], loans: [returned],
+  expect({ ...backup, records: recordsById(backup.records) }).toEqual({ config: { ...config, address: 'Jl. Uji' }, records, members: [member], loans: [returned],
     admins: [{ id: backup.admins[0]?.id, username: 'admin', passwordHash }] });
   expect(typeof backup.admins[0].id).toBe('string');
 
-  const restored = { ...backup, config: { ...backup.config, libraryName: 'Perpustakaan Pulih' } };
+  const restored = { ...backup, records, config: { ...backup.config, libraryName: 'Perpustakaan Pulih' } };
   expect((await store.getConfigSnapshot()).gen).toBe(gen);
   await store.importAll(restored, gen);
   const current = await store.getConfigSnapshot();
@@ -72,12 +79,14 @@ async function characterizeStore(open) {
   await expect(store.updateConfigFields({ libraryName: 'Salah profil' }, current.gen, 'small')).rejects.toMatchObject({ code: 'PROFILE_LOCKED' });
   const afterRestore = assertStoreContract(open());
   await expect(afterRestore.createMember({ code: 'AG-002', name: 'Usang' }, revision)).rejects.toMatchObject({ code: 'STALE' });
-  expect(await afterRestore.exportAll()).toEqual(restored);
+  const restoredBackup = await afterRestore.exportAll();
+  expect({ ...restoredBackup, records: recordsById(restoredBackup.records) }).toEqual(restored);
 
   await store.updateConfigFields({ profile: 'small' }, current.gen, config.profile);
   const afterReset = await store.getConfigSnapshot();
   expect(afterReset.gen).toBe(current.gen + 1);
-  expect(await store.exportAll()).toEqual({ ...restored, config: { ...restored.config, profile: 'small' } });
+  const resetBackup = await store.exportAll();
+  expect({ ...resetBackup, records: recordsById(resetBackup.records) }).toEqual({ ...restored, config: { ...restored.config, profile: 'small' } });
 }
 
 test('storage contract checks callable port methods without opening an adapter', () => {

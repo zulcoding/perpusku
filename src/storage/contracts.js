@@ -2,6 +2,8 @@
 /** @typedef {{ installed?: boolean, profile?: LibraryProfile, libraryName?: string, appSecret?: string, circulationRevision?: string, [key: string]: unknown }} StoreConfig */
 /** @typedef {StoreConfig & { installed: true, profile: LibraryProfile, libraryName: string, appSecret: string }} InstalledConfig */
 /** @typedef {{ title: string, author: string, kind: string, publisher?: string|null, year?: number|null, isbn?: string|null, classification?: string|null, copies?: number }} RecordFields */
+/** @typedef {RecordFields & { copies: number }} ImportRecordFields */
+/** @typedef {{ title: string, author: string, kind: string }} DemoRecord */
 /** @typedef {RecordFields & { id: string }} CatalogRecord */
 /** @typedef {{ id: string, code: string, name: string, createdAt: string }} Member */
 /** @typedef {{ id: string, memberId: string, recordId: string, copyNumber: number, loanedAt: string, dueAt: string, returnedAt: string|null }} Loan */
@@ -18,7 +20,7 @@
  * @typedef {object} SetupPort
  * @property {() => Promise<StoreConfig>} getConfig Empty before installation.
  * @property {() => Promise<{config: StoreConfig, gen: number}>} getConfigSnapshot Read config and its generation together.
- * @property {(config: InstalledConfig, username: string, passwordHash: string, demo: RecordFields) => Promise<boolean>} install
+ * @property {(config: InstalledConfig, username: string, passwordHash: string, demo: DemoRecord) => Promise<boolean>} install
  * @property {(username: string) => Promise<AdminCredentials|null>} findAdmin
  * @property {(fields: Partial<StoreConfig>, gen?: number, expectedProfile?: LibraryProfile) => Promise<void>} updateConfigFields
  */
@@ -29,8 +31,8 @@
  * @typedef {object} CatalogPort
  * @property {number} [generation] Adapter-local generation, read-only to callers.
  * @property {() => Promise<CatalogRecord[]>} listRecords No ordering guarantee across adapters.
- * @property {(fields: RecordFields, gen?: number) => Promise<CatalogRecord>} addRecord
- * @property {(rows: (RecordFields & {_row: number})[], gen?: number) => Promise<{inserted: number, skipped: {row: number, reason: string}[]}>} importRecords
+ * @property {(fields: RecordFields, gen?: number) => Promise<CatalogRecord>} addRecord Omitted copies means one copy, whether left absent or stored as 1.
+ * @property {(rows: (ImportRecordFields & {_row: number})[], gen?: number) => Promise<{inserted: number, skipped: {row: number, reason: string}[]}>} importRecords
  */
 
 /**
