@@ -170,7 +170,7 @@ const MARIA_MIGRATION_V1 = [
   `CREATE TABLE IF NOT EXISTS loans (
     id VARCHAR(36) PRIMARY KEY, member_id VARCHAR(36) NOT NULL, record_id VARCHAR(36) NOT NULL,
     copy_number INT UNSIGNED NOT NULL, loaned_at CHAR(24) NOT NULL, due_at CHAR(24) NOT NULL, returned_at CHAR(24) NULL,
-    active_copy INT UNSIGNED GENERATED ALWAYS AS (CASE WHEN returned_at IS NULL THEN copy_number ELSE NULL END) PERSISTENT,
+    active_copy INT UNSIGNED GENERATED ALWAYS AS (IF(returned_at IS NULL, copy_number, NULL)) PERSISTENT,
     UNIQUE KEY one_active_loan_per_copy (record_id, active_copy),
     KEY copy_history (record_id, copy_number),
     CONSTRAINT fk_loans_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE RESTRICT,
@@ -207,12 +207,12 @@ async function migrateMariaDb(pool) {
       const [loanColumns] = await conn.query('SHOW COLUMNS FROM loans');
       const active = loanColumns.find(c => c.Field === 'active_copy');
       if (!active) {
-        await conn.query('ALTER TABLE loans ADD COLUMN active_copy INT UNSIGNED GENERATED ALWAYS AS (CASE WHEN returned_at IS NULL THEN copy_number ELSE NULL END) PERSISTENT');
+        await conn.query('ALTER TABLE loans ADD COLUMN active_copy INT UNSIGNED GENERATED ALWAYS AS (IF(returned_at IS NULL, copy_number, NULL)) PERSISTENT');
       } else if (!/generated/i.test(active.Extra || '')) {
         const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
           WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK'`);
         for (const { name } of checks) await conn.query(`ALTER TABLE loans DROP CONSTRAINT \`${name.replace(/`/g, '')}\``);
-        await conn.query('ALTER TABLE loans MODIFY COLUMN active_copy INT UNSIGNED GENERATED ALWAYS AS (CASE WHEN returned_at IS NULL THEN copy_number ELSE NULL END) PERSISTENT');
+        await conn.query('ALTER TABLE loans MODIFY COLUMN active_copy INT UNSIGNED GENERATED ALWAYS AS (IF(returned_at IS NULL, copy_number, NULL)) PERSISTENT');
       }
       const [indexes] = await conn.query("SHOW INDEX FROM loans WHERE Key_name='one_active_loan_per_copy'");
       if (!indexes.length) await conn.query('ALTER TABLE loans ADD UNIQUE KEY one_active_loan_per_copy (record_id, active_copy)');
