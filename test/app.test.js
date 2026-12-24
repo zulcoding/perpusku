@@ -134,7 +134,7 @@ test('home is an escaped public landing with catalog previews until real login o
     expect(html).toMatch(/<h3>[^]*?Alamat<\/h3><p>Jl\. &lt;Alamat&gt; &amp; &#39;Nomor&#39;<\/p>/);
     expect(html).toContain('href="/login">Masuk Petugas');
     expect(html).toContain('<form class="hero-search" method="get" action="/katalog">');
-    expect(html).toContain('<h3>Buku Pilihan</h3>');
+    expect(html).toContain('>Buku Pilihan</a></h3>');
     for (const privateContent of ['<Utama>', '<Alamat>', 'Peringatan Keterlambatan', 'Total Koleksi', 'NamaAdmin', 'privat@example.id', '/pengaturan', config.appSecret]) {
       expect(html).not.toContain(privateContent);
     }
@@ -314,7 +314,7 @@ test('catalog search is public, case-insensitive, escaped, and covers imported m
     const response = await app.request(`/katalog?q=${encodeURIComponent(query)}`, { headers });
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain(`<h3>${title}</h3>`);
+    expect(html).toContain(`>${title}</a></h3>`);
     expect(html).toContain(`1 dari ${headers.cookie ? 3 : 2} judul`);
     expect(html).not.toContain('Jejak <Rempah> Nusantara');
   }

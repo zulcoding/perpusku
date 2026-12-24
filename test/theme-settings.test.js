@@ -55,7 +55,7 @@ test('settings picker switches all three presentations without changing data or 
   const readCatalog = async theme => {
     const html = await get(catalogURL, theme);
     expect(html).toContain('2 dari 4 judul');
-    expect([...html.matchAll(/<div class="book-title"><h3>([^<]+)<\/h3>/g)].map(match => match[1])).toEqual([newer.title, old.title]);
+    expect([...html.matchAll(/<div class="book-title"><h3>(?:<a[^>]*>)?([^<]+)<\/(?:a><\/)?h3>/g)].map(match => match[1])).toEqual([newer.title, old.title]);
     return html.match(/<form class="card catalog-form"[\s\S]+?(?=<\/main>)/)[0];
   };
   const readLanding = async theme => {

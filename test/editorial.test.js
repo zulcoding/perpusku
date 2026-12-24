@@ -61,7 +61,7 @@ test('editorial shelf escapes and shortens featured titles and chips use real ca
   expect(landing).toContain('<b>08.00–16.00 &amp; &lt;libur&gt;</b><span>Jam layanan</span>');
   expect(landing).toContain('<div class="spine"><span>A&lt;svg/onload=alert(7)&gt; 📖…</span></div>');
   expect(landing).not.toContain('<svg/onload=');
-  expect(landing).toContain(`<h3>A&lt;svg/onload=alert(7)&gt; ${'📖'.repeat(20)} akhir</h3>`);
+  expect(landing).toContain(`>A&lt;svg/onload=alert(7)&gt; ${'📖'.repeat(20)} akhir</a></h3>`);
   expect(landing).toContain('<div class="num">4</div><div class="lbl">Total Eksemplar</div>');
   expect(landing).toContain('<div class="shelf-note"><b>3</b><span>eksemplar tersedia</span></div>');
   expect(landing).toContain('<strong>2 judul</strong>');
@@ -92,7 +92,7 @@ test('editorial class chips link to DDC classes while book badges retain their d
     expect(landing).toContain(`<span class="badge">${badge}</span>`);
     const catalog = await htmlAt(app, path);
     expect(catalog).toContain(`value="${code}" selected`);
-    expect(catalog).toContain(`<h3>${title}</h3>`);
+    expect(catalog).toContain(`>${title}</a></h3>`);
     expect(catalog).toContain(`<span class="badge">${code}</span>`);
     expect(catalog).toContain(code === '899.221' ? '2 dari 7 judul' : '1 dari 7 judul');
   }
@@ -104,7 +104,7 @@ test('editorial class chips link to DDC classes while book badges retain their d
 
 test('catalog separates DDC class filters from literal categories and ignores invalid classes', () => fixture(async (app, store) => {
   const add = (title, classification) => store.addRecord({ title, author: 'Penulis', classification, kind: 'book' });
-  const titles = html => [...html.matchAll(/<h3>(.*?)<\/h3>/g)].map(([, title]) => title);
+  const titles = html => [...html.matchAll(/<h3>(?:<a[^>]*>)?(.*?)<\/(?:a><\/)?h3>/g)].map(([, title]) => title);
   await add('Fiksi Amerika', '813');
   await add('Novel Indonesia', '899.221');
   await add('Kategori Teks', 'Sastra');

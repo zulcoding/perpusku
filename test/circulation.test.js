@@ -63,13 +63,13 @@ test('public pages expose aggregate data but keep staff pages and copy codes pro
     expect(response.headers.get('cache-control')).toBe('no-store');
     const html = await response.text();
     for (const label of ['Perpus &lt;Sahabat&gt;', 'Sekolah', 'Jl. Buku', '08.00–16.00 WIB', 'Ganti mode terang atau gelap', 'href="/login"']) expect(html).toContain(label);
-    for (const label of ['<h1>Ringkasan', 'Admin Pribadi', 'pribadi@example.id', 'Dewi &lt;Pemustaka&gt;', 'AG-001', book.id]) expect(html).not.toContain(label);
+    for (const label of ['<h1>Ringkasan', 'Admin Pribadi', 'pribadi@example.id', 'Dewi &lt;Pemustaka&gt;', 'AG-001', `${book.id}:1`]) expect(html).not.toContain(label);
     const catalog = await app.request('/katalog?import=1&imported=50', { headers: { cookie } });
     expect(catalog.status).toBe(200);
     expect(catalog.headers.get('cache-control')).toBe('no-store');
     const publicHtml = await catalog.text();
-    expect(publicHtml).toContain('<h3>Buku Sirkulasi</h3>');
-    for (const label of ['Tambah Koleksi', 'Impor selesai', '/api/books/', '/api/records', 'Kode eksemplar', book.id, 'AG-001', 'Dewi &lt;Pemustaka&gt;']) expect(publicHtml).not.toContain(label);
+    expect(publicHtml).toContain('>Buku Sirkulasi</a></h3>');
+    for (const label of ['Tambah Koleksi', 'Impor selesai', '/api/books/', '/api/records', 'Kode eksemplar', `${book.id}:1`, 'AG-001', 'Dewi &lt;Pemustaka&gt;']) expect(publicHtml).not.toContain(label);
   }
   for (const path of ['/anggota', '/sirkulasi', '/laporan', '/pengaturan']) expect((await app.request(path)).headers.get('location')).toBe('/login');
   for (const path of ['/anggota', '/sirkulasi/pindai', '/sirkulasi']) {
@@ -83,7 +83,7 @@ test('public pages expose aggregate data but keep staff pages and copy codes pro
 }));
 
 const cardsIn = html => [...html.matchAll(/<article class="card book-card">.*?<\/article>/gs)].map(m => m[0]);
-const titlesIn = html => cardsIn(html).map(card => card.match(/<h3>(.*?)<\/h3>/s)[1]);
+const titlesIn = html => cardsIn(html).map(card => card.match(/<h3>(?:<a[^>]*>)?(.*?)<\/(?:a><\/)?h3>/s)[1]);
 const statsIn = html => Object.fromEntries([...html.matchAll(/<div class="num">([^<]+)<\/div><div class="lbl">([^<]+)<\/div>/g)].map(([, value, label]) => [label, value]));
 
 test('a fresh install has no public collection and a non-loanable example for staff', () => withFile(async store => {
@@ -163,7 +163,7 @@ test('public landing totals and catalog filters reflect copies, active loans, an
   expect(landing).toContain('name="viewport" content="width=device-width,initial-scale=1"');
   expect(landing).toContain('<a href="/katalog">Katalog</a>');
   expect(landing).toContain('<a href="/" aria-current="page">Beranda</a>');
-  expect(landing).toMatch(/class="cover tone-\d" aria-hidden="true">ZA<\/span>/);
+  expect(landing).toMatch(/class="cover tone-\d" href="\/katalog\/[^"]+" aria-label="Detail [^"]*">ZA<\/a>/);
   expect(titlesIn(landing)).toEqual(['Buletin Alam', 'Zebra Alam', 'Atlas Alam']);
   const catalog = await publicPage('/katalog');
   expect(catalog).toContain('3 dari 3 judul');

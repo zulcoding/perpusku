@@ -47,8 +47,8 @@ export function validateBackup(d) {
   for (const a of d.admins) if (!a || !str(a.id) || !str(a.username) || typeof a.passwordHash !== 'string' || !/^scrypt:[0-9a-f]{32}:[0-9a-f]{128}$/.test(a.passwordHash)) throw new Error('invalid backup admin');
   for (const r of d.records) {
     if (!r || !str(r.id) || !str(r.title) || !str(r.author) || !str(r.kind)) throw new Error('invalid backup record');
-    for (const key of ['publisher', 'isbn', 'classification'])
-      if (r[key] !== undefined && r[key] !== null && typeof r[key] !== 'string') throw new Error('invalid backup record field');
+    for (const key of ['publisher', 'isbn', 'classification', 'documentUrl'])
+      if (r[key] !== undefined && r[key] !== null && (typeof r[key] !== 'string' || (key === 'documentUrl' && r[key].length > 2048))) throw new Error('invalid backup record field');
     if (r.year !== undefined && r.year !== null && (!Number.isInteger(r.year) || r.year < 1000 || r.year > 9999)) throw new Error('invalid backup year');
     if (r.copies !== undefined && (!Number.isInteger(r.copies) || r.copies < 1 || r.copies > 100000)) throw new Error('invalid backup copies');
   }
@@ -146,10 +146,10 @@ const decodeConfigSnapshot = rows => {
 };
 const writeMysqlConfig = (conn, key, value) => conn.query('INSERT INTO app_config(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)', [key, JSON.stringify(value)]);
 
-const SELECT_RECORDS = 'SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies FROM records';
+const SELECT_RECORDS = 'SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies,document_url AS documentUrl FROM records';
 const SELECT_MEMBERS = 'SELECT id,code,name,created_at AS createdAt FROM members';
 const SELECT_LOANS = 'SELECT id,member_id AS memberId,record_id AS recordId,copy_number AS copyNumber,loaned_at AS loanedAt,due_at AS dueAt,returned_at AS returnedAt FROM loans';
-const insertRecord = (conn, r) => conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies) VALUES(?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies ?? 1]);
+const insertRecord = (conn, r) => conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies,document_url) VALUES(?,?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies ?? 1, r.documentUrl || null]);
 const insertMember = (conn, m) => conn.query('INSERT INTO members (id,code,name,created_at) VALUES(?,?,?,?)', [m.id, m.code, m.name, m.createdAt]);
 const insertLoan = (conn, l) => conn.query('INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,?)', [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt, isActive(l) ? l.copyNumber : null]);
 const configValue = rows => rows[0] ? (typeof rows[0].v === 'string' ? JSON.parse(rows[0].v) : rows[0].v) : {};
@@ -164,7 +164,7 @@ export class MySqlStore {
       await this.pool.query('CREATE TABLE IF NOT EXISTS admins (id VARCHAR(36) PRIMARY KEY, username VARCHAR(128) UNIQUE NOT NULL, password_hash VARCHAR(255) NOT NULL)');
       await this.pool.query('CREATE TABLE IF NOT EXISTS records (id VARCHAR(36) PRIMARY KEY, title VARCHAR(255) NOT NULL, author VARCHAR(255) NOT NULL, kind VARCHAR(64) NOT NULL)');
       const [columns] = await this.pool.query('SHOW COLUMNS FROM records'); const present = new Set(columns.map(c => c.Field));
-      const additions = { publisher: 'VARCHAR(255) NULL', publication_year: 'SMALLINT UNSIGNED NULL', isbn: 'VARCHAR(32) NULL', classification: 'VARCHAR(128) NULL', copies: 'INT UNSIGNED NOT NULL DEFAULT 1' };
+      const additions = { publisher: 'VARCHAR(255) NULL', publication_year: 'SMALLINT UNSIGNED NULL', isbn: 'VARCHAR(32) NULL', classification: 'VARCHAR(128) NULL', copies: 'INT UNSIGNED NOT NULL DEFAULT 1', document_url: 'VARCHAR(2048) NULL' };
       for (const [name, definition] of Object.entries(additions)) if (!present.has(name)) {
         try { await this.pool.query(`ALTER TABLE records ADD COLUMN ${name} ${definition}`); }
         catch (e) { if (e.code !== 'ER_DUP_FIELDNAME') throw e; }

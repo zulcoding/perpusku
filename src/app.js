@@ -6,7 +6,8 @@ import { parseImport, normalizeBook, SAMPLE_BOOKS, IMPORT_LIMIT_BYTES, IMPORT_CH
 import { LOAN_DAYS } from './circulation.js';
 import { INSTALL_DEMO } from './demo-record.js';
 import { registerCirculationRoutes } from './circulation-routes.js';
-import { addBookPanel, catalogSnapshot, catalogView, publicCatalog } from './catalog-ui.js';
+import { addBookPanel, bookDetail, catalogSnapshot, catalogView, publicCatalog, publicIdFor, publicItems } from './catalog-ui.js';
+import { ddcClassOf } from './ddc-ui.js';
 import { landingPage } from './landing-ui.js';
 import { loginError, loginPage } from './login-ui.js';
 import { DEFAULT_THEME, resolveTheme, THEMES } from './themes/index.js';
@@ -158,12 +159,27 @@ export function createApp(store = makeStore(), env = process.env) {
     const user = userForConfig(c, cfg);
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect(`/katalog${new URL(c.req.url).search}`);
-    const catalog = catalogView(catalogSnapshot(snapshot), c.req.query(), !!user);
+    const catalog = catalogView(catalogSnapshot(snapshot), c.req.query(), !!user, cfg.appSecret);
     if (!user) return c.html(publicCatalog(cfg, catalog));
     const importedParam = c.req.query('imported'); const imported = Number(importedParam); const skipped = Number(c.req.query('skipped')); const errors = Number(c.req.query('errors'));
     const notice = importedParam !== undefined && Number.isFinite(imported) ? `<div class="notice"><strong>Impor selesai.</strong><div class="report-grid"><div class="report-num"><strong>${imported}</strong><small>Disisipkan</small></div><div class="report-num"><strong>${skipped || 0}</strong><small>Dilewati</small></div><div class="report-num"><strong>${errors || 0}</strong><small>Error validasi</small></div></div>${errors || skipped ? '<span>Baris duplikat atau tidak valid tidak disimpan.</span>' : '<span>Semua baris berhasil disimpan.</span>'}</div>` : '';
     const importPanel = `<details class="card" style="margin-bottom:18px"${c.req.query('import') === '1' ? ' open' : ''}><summary style="cursor:pointer;font-weight:800">Impor Buku CSV / JSON</summary><div class="grid2" style="margin-top:18px"><form class="upload-zone" method="post" action="/api/books/import?redirect=1" enctype="multipart/form-data"><h3>Unggah berkas</h3><p class="text2" style="font-size:12px;line-height:1.6">CSV: <span class="mono">judul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar</span>. JSON dapat berupa array atau objek <span class="mono">books</span>. Maks. 2 MB / 5.000 baris.</p><div class="field"><input type="file" name="file" accept=".csv,.json,text/csv,application/json" required></div><button class="primary">${icon('download')} Unggah &amp; Impor</button></form><form class="upload-zone" method="post" action="/api/books/seed?redirect=1"><h3>Data contoh Indonesia</h3><p class="text2" style="font-size:12px;line-height:1.6">Tambahkan 20 judul realistis Indonesia untuk mencoba katalog. Duplikat ISBN atau judul/pengarang otomatis dilewati.</p><button class="ghost">+ Tambahkan 20 Buku Contoh</button></form></div></details>`;
     return c.html(layout(cfg, user, '/katalog', 'Koleksi', 'Kelola katalog dan lihat kode eksemplar untuk sirkulasi.', `${notice}${addBookPanel}${importPanel}${catalog}`));
+  });
+  app.get('/katalog/:id', async c => {
+    c.header('Cache-Control', 'no-store');
+    const cfg = await store.getConfig();
+    if (!cfg.installed) return c.redirect('/install');
+    const user = userForConfig(c, cfg);
+    const snapshot = await store.circulationSnapshot();
+    if (snapshot.revision !== circulationRevision(cfg)) return c.redirect(`/katalog/${encodeURIComponent(c.req.param('id'))}`);
+    const items = catalogSnapshot(snapshot);
+    const item = items.find(({ record }) => publicIdFor(cfg.appSecret, record.id) === c.req.param('id'));
+    // Demo records are never public; staff may open them for checking.
+    if (!item || (!user && item.record.kind === INSTALL_DEMO.kind)) return c.html(shell('Tidak ditemukan', `<main class="wrap content" id="content"><div class="card"><h1>Koleksi tidak ditemukan</h1><p class="text2">Judul ini tidak ada di katalog publik.</p><a class="btn primary" href="/katalog">Kembali ke Katalog</a></div></main>`, cfg.theme), 404);
+    const cls = ddcClassOf(item.record.classification || '');
+    const related = cls ? publicItems(items).filter(other => other.record.id !== item.record.id && ddcClassOf(other.record.classification || '') === cls).slice(0, 4) : [];
+    return c.html(bookDetail(cfg, item, related));
   });
   app.get('/laporan', async c => {
     c.header('Cache-Control', 'no-store');
@@ -274,7 +290,15 @@ export function createApp(store = makeStore(), env = process.env) {
     if (!user) return c.text('unauthorized', 401);
     const b = await c.req.json().catch(() => null);
     if (!b || typeof b.title !== 'string' || !b.title.trim() || typeof b.author !== 'string' || !b.author.trim()) return c.text('invalid', 400);
-    try { return c.json(await store.addRecord({ title: b.title.trim(), author: b.author.trim(), kind: typeof b.kind === 'string' && b.kind.trim() ? b.kind : 'book' }, fence), 201); }
+    const normalized = normalizeBook(b, 1);
+    if (normalized.error) return c.text(normalized.error.reason, 400);
+    const { _row, ...record } = normalized.record;
+    // Preserve caller kind (Majalah, Referensi, ...); demo kind is reserved.
+    if (b.kind !== undefined) {
+      if (typeof b.kind !== 'string' || !b.kind.trim() || b.kind.trim() === INSTALL_DEMO.kind) return c.text('jenis koleksi tidak valid', 400);
+      record.kind = b.kind.trim().slice(0, 64);
+    }
+    try { return c.json(await store.addRecord(record, fence), 201); }
     catch (e) { if (e.code === 'STALE') return c.text('stale generation', 409); throw e; }
   });
   app.get('/api/backup', async c => {
