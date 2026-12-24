@@ -21,17 +21,17 @@ began earlier but have not yet written.
 Authenticated admins can import up to 5,000 books (2 MB) from CSV or JSON using fields
 `judul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar`. Imports run in 100-row chunks,
 validate each row, skip duplicates, and report inserted/skipped/error totals. A 20-title Indonesian
-sample set is available from Katalog. Imported metadata is searchable and included in backups.
+sample set is available from **Koleksi**. Imported metadata is searchable and included in backups.
 No Bun-only APIs in core.
 Test: `bun test`. Distribution: `scripts/make-dist.sh` (source+lockfile zip for hPanel; deps installed by host build).
 Architecture decisions are documented in [`docs/adr/`](docs/adr/). Every PR that makes or changes an architecture decision must add or update the relevant ADR in the same PR; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
-UI: PustakaKu design (Arena Option A, muse-ember-max, voted by Rizky 2026-12-23) — public landing after installation, staff dashboard/sidebar, dark black/grey + light muted cream/brown, mobile bottom-nav, and 3-step installer. Only library name, profile, and library contact/visiting fields are public; sign in for the catalog and desk. Reports are still labeled demo.
+UI: [Arena Option B](docs/adr/0008-arena-b-ui.md) — cream/deep-green, server-rendered, and no external assets. The landing shows real collection totals and visiting information. Guests can search `/katalog` by keyword, kind, category (classification), and availability, and sort by title or publication year. Copy codes, member identities, circulation, catalog editing, reports, and settings require staff login. Reports summarize recorded circulation; no fines are tracked.
 
 ## Try circulation
 
 1. In **Anggota**, add a real name and a unique card code, e.g. `AG-001`.
-2. In **Katalog**, use an imported book (or explicitly seed sample books), open **Kode eksemplar**, and copy the code for the physical copy. ISBN works only for an unambiguous one-copy title.
-3. In **Sirkulasi → Peminjaman**, type or scan the member card, then the copy code. Check the preview before confirming. For **Pengembalian**, scan the book and confirm the displayed loan. A keyboard-wedge scanner can send Enter; no camera or special driver is required.
+2. In **Koleksi**, use an imported book (or explicitly seed sample books), open **Kode eksemplar**, and copy the code for the physical copy. ISBN works only for an unambiguous one-copy title.
+3. In **Peminjaman → Peminjaman Baru**, type or scan the member card, then the copy code. Check the preview before confirming. For **Pengembalian**, scan the book or choose **Kembalikan** on the active loan, then check and confirm the displayed loan. A keyboard-wedge scanner can send Enter; no camera or special driver is required.
 
 Loans are due after 14 days; dates are shown in WIB. Returns release the copy and keep its history. Back up before changing stores: the JSON backup now includes members and loans, and restoring a legacy backup replaces circulation data with empty lists. Use one process with FileStore; use the MySQL-backed store for concurrent server instances.
 

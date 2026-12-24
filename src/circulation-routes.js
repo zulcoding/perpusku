@@ -1,4 +1,4 @@
-import { activeLoan, CirculationError, memberCode, newLoanId, resolveCopy } from './circulation.js';
+import { activeLoan, CirculationError, isActive, memberCode, newLoanId, resolveCopy } from './circulation.js';
 import { circulationView, membersView } from './circulation-ui.js';
 import { circulationRevision } from './store.js';
 
@@ -7,7 +7,7 @@ const scanPath = (mode, member) => `/sirkulasi?mode=${mode}${member ? `&member=$
 const safeValue = value => typeof value === 'string' ? value.slice(0, 120) : '';
 const rescanPreview = () => new CirculationError(409, 'Konfirmasi kedaluwarsa atau data berubah. Pindai ulang buku.');
 
-export function registerCirculationRoutes(app, { store, guard, layout, icon, sign, matchesSignature }) {
+export function registerCirculationRoutes(app, { store, guard, layout, sign, matchesSignature }) {
   const csrfToken = g => sign(g.cfg.appSecret, JSON.stringify(['circulation-form', g.user, circulationRevision(g.cfg)]));
   const stale = c => c.text('Sesi atau data berubah. Buka kembali halaman.', 409);
   async function formContext(c) {
@@ -20,14 +20,14 @@ export function registerCirculationRoutes(app, { store, guard, layout, icon, sig
   function renderDesk(c, g, snapshot, opts = {}, status = 200) {
     c.header('Cache-Control', 'no-store');
     if (snapshot.revision !== circulationRevision(g.cfg)) return stale(c);
-    return c.html(layout(g.cfg, g.user, '/sirkulasi', 'Sirkulasi', 'Peminjaman & pengembalian buku', circulationView({ snapshot, mode: 'pinjam', csrf: csrfToken(g), icon, ...opts })), status);
+    return c.html(layout(g.cfg, g.user, '/sirkulasi', 'Peminjaman', 'Catat peminjaman dan pengembalian buku', circulationView({ snapshot, mode: 'pinjam', csrf: csrfToken(g), ...opts })), status);
   }
   async function renderMembers(c, g, opts = {}, status = 200) {
     c.header('Cache-Control', 'no-store');
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(g.cfg)) return stale(c);
     const added = snapshot.members.find(m => m.id === c.req.query('added'));
-    return c.html(layout(g.cfg, g.user, '/anggota', 'Anggota', 'Kelola data anggota perpustakaan', membersView({ snapshot, q: safeValue(c.req.query('q')), csrf: csrfToken(g), added, icon, ...opts })), status);
+    return c.html(layout(g.cfg, g.user, '/anggota', 'Anggota', 'Kelola data anggota perpustakaan', membersView({ snapshot, q: safeValue(c.req.query('q')), csrf: csrfToken(g), added, ...opts })), status);
   }
   function makePreview(g, revision, details) {
     const payload = Buffer.from(JSON.stringify({ ...details, revision, expires: Date.now() + 5 * 60_000 })).toString('base64url');
@@ -54,7 +54,17 @@ export function registerCirculationRoutes(app, { store, guard, layout, icon, sig
     const member = mode === 'pinjam' && matchesMember(snapshot, c.req.query('member'));
     const result = snapshot.loans.find(l => l.id === c.req.query('transaksi') && (mode === 'kembali' ? l.returnedAt !== null : l.memberId === member?.id));
     const notFound = mode === 'pinjam' && c.req.query('member') && !member;
-    return renderDesk(c, g, snapshot, { mode, member, result, error: notFound ? 'Anggota tidak ditemukan.' : '' }, notFound ? 404 : 200);
+    const overdueOnly = c.req.query('filter') === 'terlambat';
+    const returnId = c.req.query('pinjaman');
+    if (mode === 'kembali' && returnId) {
+      const loan = snapshot.loans.find(l => l.id === returnId && isActive(l));
+      const record = loan && snapshot.records.find(r => r.id === loan.recordId);
+      if (!record) return renderDesk(c, g, snapshot, { mode, error: 'Pinjaman aktif tidak ditemukan. Muat ulang daftar pinjaman.' }, 404);
+      // Select the listed loan, not whatever loan may now use its copy code.
+      const token = makePreview(g, snapshot.revision, { mode, loanId: loan.id });
+      return renderDesk(c, g, snapshot, { mode, preview: { record, copyNumber: loan.copyNumber, loan }, token });
+    }
+    return renderDesk(c, g, snapshot, { mode, member, result, overdueOnly, error: notFound ? 'Anggota tidak ditemukan.' : '' }, notFound ? 404 : 200);
   });
   app.post('/sirkulasi/pindai', async c => {
     const { g, revision, form, redirect } = await formContext(c); if (redirect) return redirect;

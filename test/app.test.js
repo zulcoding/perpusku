@@ -91,7 +91,7 @@ test('health reports installation and auth guards all administrative APIs', asyn
   expect(await after.json()).toMatchObject({ ok: true, installed: true, runtime: 'bun' });
   const landing = await app.request('/');
   expect(landing.status).toBe(200);
-  expect(await landing.text()).toContain('Masuk Dashboard');
+  expect(await landing.text()).toContain('Masuk Petugas');
   expect((await app.request('/login', form({ username: 'admin', password: 'wrong-password' }))).status).toBe(401);
 
   const protectedRequests = [
@@ -112,7 +112,7 @@ test('health reports installation and auth guards all administrative APIs', asyn
   expect((await app.request('/sirkulasi', { headers: { cookie: 'session=forged.invalid' } })).headers.get('location')).toBe('/login');
 });
 
-test('home is a public, escaped landing page until login redirects to the dashboard', async () => {
+test('home is an escaped public landing with catalog previews until real login opens the dashboard', async () => {
   const { app, cookie, store } = await installAndLogin({ overrides: {
     libraryName: 'Perpus <Utama> & "Kota"', address: 'Jl. <Alamat> & \'Nomor\'',
     adminName: 'NamaAdmin Privat', adminEmail: 'privat@example.id'
@@ -127,22 +127,24 @@ test('home is a public, escaped landing page until login redirects to the dashbo
     expect(response.headers.get('cache-control')).toBe('no-store');
     const html = await response.text();
     expect(html).toContain('<h1>Perpus &lt;Utama&gt; &amp; &quot;Kota&quot;</h1>');
-    expect(html).toContain('<span class="badge accent">Sekolah</span>');
+    expect(html).toContain('<p class="eyebrow">Perpustakaan · Sekolah</p>');
     expect(html).toContain('<h3>Alamat</h3><p>Jl. &lt;Alamat&gt; &amp; &#39;Nomor&#39;</p>');
-    expect(html).toContain('href="/login">Masuk Dashboard');
-    for (const privateContent of ['<Utama>', '<Alamat>', 'Peringatan Keterlambatan', 'Total Koleksi', 'NamaAdmin', 'privat@example.id', 'Contoh Buku Demo', '/pengaturan', config.appSecret]) {
+    expect(html).toContain('href="/login">Masuk Petugas');
+    expect(html).toContain('<form class="hero-search" method="get" action="/katalog">');
+    expect(html).toContain('<h3>Contoh Buku Demo</h3>');
+    for (const privateContent of ['<Utama>', '<Alamat>', 'Peringatan Keterlambatan', 'Total Koleksi', 'NamaAdmin', 'privat@example.id', '/pengaturan', config.appSecret]) {
       expect(html).not.toContain(privateContent);
     }
   }
-  expect(circulationReads).toBe(0);
+  expect(circulationReads).toBe(4);
 
   const dashboard = await app.request('/', { headers: { cookie } });
   expect(dashboard.status).toBe(200);
   const html = await dashboard.text();
-  expect(html).toContain('<h1>Dashboard</h1>');
+  expect(html).toContain('<h1>Ringkasan</h1>');
   expect(html).toContain('Selamat datang, NamaAdmin');
   expect(html).toContain('Total Koleksi');
-  expect(circulationReads).toBe(1);
+  expect(circulationReads).toBe(5);
 });
 
 test('backup restore round trip preserves config, admin, records, and rejects malformed backups', async () => {
@@ -297,7 +299,7 @@ test('large valid import crosses chunk boundaries without losing records', async
   expect((await (await app.request('/api/records', { headers: { cookie } })).json())).toHaveLength(206);
 });
 
-test('catalog search is authenticated, case-insensitive, escaped, and covers imported metadata', async () => {
+test('catalog search is public, case-insensitive, escaped, and covers imported metadata', async () => {
   const { app, cookie } = await installAndLogin();
   await app.request('/api/books/import', withCookie(cookie, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify([
@@ -305,14 +307,15 @@ test('catalog search is authenticated, case-insensitive, escaped, and covers imp
       { judul: 'Arsitektur Tropis Indonesia', pengarang: 'Budi Pranoto', penerbit: 'Nusa Ilmu', tahun: 2022, isbn: '9786231234568', klasifikasi: '720.9598', eksemplar: 2 }
     ])
   }));
-  expect((await app.request('/katalog?q=Rempah')).headers.get('location')).toContain('/login');
-
-  for (const [query, title] of [['RAHMA', 'Jejak &lt;Rempah&gt; Nusantara'], ['Bahari', 'Jejak &lt;Rempah&gt; Nusantara'], ['9786231234568', 'Arsitektur Tropis Indonesia'], ['720.9598', 'Arsitektur Tropis Indonesia']]) {
-    const response = await app.request(`/katalog?q=${encodeURIComponent(query)}`, { headers: { cookie } });
+  for (const headers of [{}, { cookie }]) for (const [query, title] of [['Rempah', 'Jejak &lt;Rempah&gt; Nusantara'], ['RAHMA', 'Jejak &lt;Rempah&gt; Nusantara'], ['Bahari', 'Jejak &lt;Rempah&gt; Nusantara'], ['9786231234568', 'Arsitektur Tropis Indonesia'], ['720.9598', 'Arsitektur Tropis Indonesia']]) {
+    const response = await app.request(`/katalog?q=${encodeURIComponent(query)}`, { headers });
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain(title);
+    const html = await response.text();
+    expect(html).toContain(`<h3>${title}</h3>`);
+    expect(html).toContain('1 dari 3 judul');
+    expect(html).not.toContain('Jejak <Rempah> Nusantara');
   }
-  const noMatch = await (await app.request('/katalog?q=tidak-ada-sama-sekali', { headers: { cookie } })).text();
+  const noMatch = await (await app.request('/katalog?q=tidak-ada-sama-sekali')).text();
   expect(noMatch).toContain('Tidak ada buku yang cocok');
   expect(noMatch).not.toContain('Jejak &lt;Rempah&gt; Nusantara');
 });
@@ -329,15 +332,23 @@ test('PustakaKu pages render after login and settings remain protected', async (
   await app.request('/install', form(installValues({ libraryName: 'Perpus UI', profile: 'pemda' })));
   const login = await app.request('/login', form({ username: 'admin', password: 'password123' }));
   const cookie = cookieFrom(login);
-  const checks = { '/': 'Peringatan Keterlambatan', '/sirkulasi': 'Pindai / ketik kode', '/katalog': 'Contoh Buku Demo', '/anggota': 'Daftar Anggota', '/laporan': 'Peminjaman per Kategori', '/pengaturan': 'Aturan Peminjaman' };
+  const checks = { '/': 'Peringatan Keterlambatan', '/sirkulasi': 'Pindai / ketik kode', '/katalog': 'Contoh Buku Demo', '/anggota': 'Daftar Anggota', '/laporan': 'Rekap Sirkulasi', '/pengaturan': 'Aturan Peminjaman' };
+  const tabs = { '/': 'Ringkasan', '/katalog': 'Koleksi', '/anggota': 'Anggota', '/sirkulasi': 'Peminjaman', '/laporan': 'Laporan', '/pengaturan': 'Pengaturan' };
   for (const [path, needle] of Object.entries(checks)) {
     const response = await app.request(path, { headers: { cookie } });
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain(needle);
-    expect(html).toContain('bottomnav');
-    expect(html).toContain('Plus Jakarta Sans');
-    const topbar = html.match(/<header class="topbar">.*?<\/header>/s)?.[0];
+    const nav = html.match(/<nav [^>]*class="site-nav staff-tabs"[^>]*>.*?<\/nav>/s)?.[0];
+    for (const [href, label] of Object.entries(tabs)) {
+      expect(nav).toContain(`<a href="${href}"${path === href ? ' aria-current="page"' : ''}>`);
+      expect(nav).toContain(`</svg>${label}</a>`);
+    }
+    expect(nav.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(html).toContain('name="viewport" content="width=device-width,initial-scale=1"');
+    expect(html).toContain('class="ghost menu-toggle" aria-expanded="false" aria-controls="site-nav"');
+    expect(html).not.toMatch(/@import\b|<link[^>]*rel="stylesheet"|<script[^>]*src=/);
+    const topbar = html.match(/<div class="topbar">.*?<\/span><\/div>/s)?.[0];
     expect(topbar).toContain('Pemda / Dinas · terkunci');
     expect(topbar).not.toMatch(/<(select|input)\b/);
     if (path === '/pengaturan') {
