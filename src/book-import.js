@@ -3,7 +3,8 @@ const MAX_TEXT = { title: 255, author: 255, publisher: 255, isbn: 32, classifica
 const aliases = {
   title: ['judul', 'title'], author: ['pengarang', 'author', 'penulis'], publisher: ['penerbit', 'publisher'],
   year: ['tahun', 'year', 'tahun_terbit', 'publication_year'], isbn: ['isbn'],
-  classification: ['klasifikasi', 'classification', 'kelas'], copies: ['eksemplar', 'copies', 'jumlah']
+  classification: ['klasifikasi', 'classification', 'kelas'], copies: ['eksemplar', 'copies', 'jumlah'],
+  documentUrl: ['document_url', 'documenturl', 'pdf_url', 'pdfurl', 'link_pdf', 'tautan_pdf', 'dokumen_url']
 };
 
 const keyName = value => String(value ?? '').replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[ -]+/g, '_');
@@ -14,6 +15,18 @@ function valueFor(input, name) {
 }
 const text = (value, max) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
 
+// PDF/document links are external https URLs only (issue #15): never upload,
+// never javascript:/data:/http:, never credentials embedded in the URL.
+export function validDocumentUrl(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw || raw.length > 2048) return '';
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || !url.hostname.includes('.') || url.username || url.password) return '';
+    return url.href;
+  } catch { return ''; }
+}
+
 export function normalizeBook(input, row) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: { row, reason: 'baris harus berupa objek buku' } };
   const title = text(valueFor(input, 'title'), MAX_TEXT.title);
@@ -22,6 +35,9 @@ export function normalizeBook(input, row) {
   const isbn = text(valueFor(input, 'isbn'), MAX_TEXT.isbn).replace(/[\s-]/g, '').toUpperCase();
   const classification = text(valueFor(input, 'classification'), MAX_TEXT.classification);
   const rawYear = valueFor(input, 'year'); const rawCopies = valueFor(input, 'copies');
+  const rawDocumentUrl = valueFor(input, 'documentUrl');
+  const documentUrl = validDocumentUrl(rawDocumentUrl);
+  if (rawDocumentUrl !== undefined && String(rawDocumentUrl).trim() !== '' && !documentUrl) return { error: { row, reason: 'tautan dokumen harus URL https yang valid' } };
   if (!title) return { error: { row, reason: 'judul wajib diisi' } };
   if (!author) return { error: { row, reason: 'pengarang wajib diisi' } };
   if (String(valueFor(input, 'title') ?? '').trim().length > MAX_TEXT.title) return { error: { row, reason: 'judul terlalu panjang (maks. 255)' } };
@@ -38,7 +54,7 @@ export function normalizeBook(input, row) {
     copies = Number(rawCopies);
     if (!Number.isInteger(copies) || copies < 1 || copies > 100000) return { error: { row, reason: 'eksemplar harus bilangan 1–100000' } };
   }
-  return { record: { _row: row, title, author, publisher, year, isbn, classification, copies, kind: 'book' } };
+  return { record: { _row: row, title, author, publisher, year, isbn, classification, copies, ...(documentUrl ? { documentUrl } : {}), kind: 'book' } };
 }
 
 function validIsbn(isbn) {

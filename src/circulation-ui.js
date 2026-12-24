@@ -25,7 +25,7 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
     ${withAction ? `<nav class="toolbar" aria-label="Filter pinjaman aktif"><a class="btn ${overdueOnly ? 'ghost' : 'primary'}" href="${listHref}#${id}"${overdueOnly ? '' : ' aria-current="true"'}>Semua aktif</a><a class="btn ${overdueOnly ? 'primary' : 'ghost'}" href="${listHref}&amp;filter=terlambat#${id}"${overdueOnly ? ' aria-current="true"' : ''}>Terlambat (${numberLabel(overdue.length)})</a></nav>` : ''}
     ${entries.length ? `<div class="table-wrap long-table" tabindex="0" role="region" aria-labelledby="${id}"><table><thead><tr><th scope="col">Buku</th><th scope="col">Anggota</th><th scope="col">Jatuh Tempo (WIB)</th><th scope="col">Status</th>${withAction ? '<th scope="col">Aksi</th>' : ''}</tr></thead><tbody>${entries.map(l => row(l, withAction)).join('')}</tbody></table></div>` : `<p class="text2">${empty}</p>`}</section>`;
   return `
-    <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan pemindai USB atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>
+    <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan kamera, pemindai USB, atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>
     ${error ? `<div class="notice danger" role="alert">${esc(error)}</div>` : ''}
     ${result ? `<div class="notice desk-result" role="status"><strong>${checkout ? 'Peminjaman tercatat.' : 'Pengembalian tercatat.'}</strong> ${esc(byBook.get(result.recordId)?.title)}${resultMember ? ` • ${esc(resultMember.name)} (<code>${esc(resultMember.code)}</code>)` : ''}</div>` : ''}
     <div class="grid-wide desk-grid"><section class="card">
@@ -35,7 +35,11 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         <span class="scan-icon">${icon('scan')}</span><label for="scan">${showScan ? 'Pindai Barcode Buku' : 'Pindai Kartu Anggota'}</label>
         <p class="hint">${showScan ? 'Gunakan kode eksemplar dari Katalog atau ISBN untuk judul dengan satu eksemplar.' : 'Masukkan kode kartu anggota yang terdaftar untuk memulai.'}</p>
         <input class="scan-input" id="scan" name="${showScan ? 'book' : 'member'}" placeholder="Pindai / ketik kode" maxlength="${showScan ? 96 : 64}" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
-        <div><button class="primary">${icon('scan')} ${showScan ? 'Periksa Buku' : 'Periksa Anggota'}</button></div>
+        <div style="display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap"><button class="primary">${icon('scan')} ${showScan ? 'Periksa Buku' : 'Periksa Anggota'}</button>
+        <button class="ghost" type="button" id="camera-scan">${icon('scan')} Scan pakai kamera</button></div>
+        <div class="camera-box" id="camera-box" style="position:relative;margin-top:1rem" hidden><video id="camera-video" playsinline muted aria-label="Pratinjau kamera pemindai"></video><div style="position:absolute;inset:12% 18% auto;height:55%;border:3px solid var(--accent);border-radius:14px;pointer-events:none" aria-hidden="true"></div>
+        <p class="hint" id="camera-status" role="status">Arahkan kamera ke QR atau barcode.</p>
+        <button class="ghost" type="button" id="camera-stop">Tutup kamera</button></div>
         <div class="shortcuts"><span><kbd>Enter</kbd> periksa</span><span><kbd>/</kbd> fokus pindai</span><span><kbd>Esc</kbd> bersihkan</span></div>
       </form>`}
     </section><aside class="card desk-context">
@@ -53,6 +57,64 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
           event.preventDefault(); scan.focus();
         } else if (event.key === 'Escape' && event.target === scan) scan.value = '';
       });
+
+      // Camera QR/barcode scan: native BarcodeDetector only, no external lib.
+      // Detect fills the code and submits the pindai form; loan/return still
+      // needs the explicit confirmation screen, never auto-confirmed.
+      const camBtn = document.getElementById('camera-scan');
+      if (camBtn && scan) {
+        const box = document.getElementById('camera-box'), video = document.getElementById('camera-video');
+        const status = document.getElementById('camera-status'), stopBtn = document.getElementById('camera-stop');
+        let stream = null, timer = null, done = false;
+        const checksumOk = (format, value) => {
+          if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\d+$/.test(value)) return true;
+          const digits = [...value].map(Number), check = digits.pop();
+          const weights = format === 'ean_13' ? [1, 3] : [3, 1];
+          const sum = digits.reduce((total, d, i) => total + d * weights[i % 2], 0);
+          return (10 - (sum % 10)) % 10 === check;
+        };
+        const stopCamera = () => {
+          if (timer) clearInterval(timer); timer = null;
+          if (stream) stream.getTracks().forEach(track => track.stop()); stream = null;
+          video.srcObject = null; box.hidden = true;
+        };
+        stopBtn.addEventListener('click', stopCamera);
+        addEventListener('pagehide', stopCamera);
+        camBtn.addEventListener('click', async () => {
+          box.hidden = false; done = false;
+          if (!isSecureContext) { status.textContent = 'Scan kamera butuh HTTPS atau localhost. Pakai pemindai USB atau ketik kode.'; return; }
+          if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+            status.textContent = 'Browser ini belum mendukung scan kamera (coba Chrome Android). Pakai pemindai USB atau ketik kode.'; return;
+          }
+          try {
+            const wanted = ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a'];
+            const supported = await BarcodeDetector.getSupportedFormats();
+            const formats = wanted.filter(format => supported.includes(format));
+            if (!formats.length) { status.textContent = 'Format QR/barcode tidak didukung browser ini. Pakai pemindai USB atau ketik kode.'; return; }
+            const detector = new BarcodeDetector({ formats });
+            stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+            video.srcObject = stream; await video.play();
+            status.textContent = 'Arahkan kamera ke QR atau barcode.';
+            timer = setInterval(async () => {
+              if (done || video.readyState < 2) return;
+              try {
+                const found = await detector.detect(video);
+                const hit = found.find(code => code.rawValue?.trim() && checksumOk(code.format, code.rawValue.trim()));
+                if (!hit) return;
+                done = true;
+                scan.value = hit.rawValue.trim().slice(0, scan.maxLength > 0 ? scan.maxLength : 96);
+                stopCamera();
+                scan.form.requestSubmit();
+              } catch { /* frame belum terbaca, lanjut */ }
+            }, 250);
+          } catch (error) {
+            stopCamera(); box.hidden = false;
+            status.textContent = error?.name === 'NotAllowedError'
+              ? 'Izin kamera ditolak. Izinkan kamera di browser, atau pakai pemindai USB / ketik kode.'
+              : 'Kamera tidak tersedia di perangkat ini. Pakai pemindai USB atau ketik kode.';
+          }
+        });
+      }
     </script>`;
 }
 

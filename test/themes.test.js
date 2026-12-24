@@ -170,7 +170,7 @@ for (const [label, themeId] of [...THEMES.map(theme => [theme.id, theme.id]), ['
         expect(html).toContain('Pustaka &lt;Uji&gt;');
         expect(html).not.toContain('Pustaka <Uji>');
         expect(html).not.toContain('action="/logout"');
-        for (const privateValue of [bookId, memberId, secondMemberId, loanId, secondLoanId, 'RHS-001', 'RHS-002', 'Anggota &lt;Rahasia&gt;', 'Petugas &lt;P&gt;', INSTALL_DEMO.title]) expect(html).not.toContain(privateValue);
+        for (const privateValue of [memberId, secondMemberId, loanId, secondLoanId, 'RHS-001', 'RHS-002', 'Anggota &lt;Rahasia&gt;', 'Petugas &lt;P&gt;', INSTALL_DEMO.title]) expect(html).not.toContain(privateValue);
       }
       for (const html of [landing, catalog]) {
         expect(html).toContain('Buku &lt;img onerror=alert(7)&gt;');

@@ -1,6 +1,7 @@
 import { copiesOf, isActive, isbnCode } from './circulation.js';
 import { copiesView } from './circulation-ui.js';
 import { ddcClassLabel, ddcClassOf, isDdcClass } from './ddc-ui.js';
+import { validDocumentUrl } from './book-import.js';
 import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
 import { resolveTheme } from './themes/index.js';
 import { esc, icon, initials, numberLabel, publicFooter, publicHeader, shell, siteFrame } from './ui.js';
@@ -28,7 +29,8 @@ export function catalogSnapshot({ records, loans }) {
 
 function bookCard({ record: b, active, copies, available }, staff, classificationLabel) {
   const tone = (b.title.codePointAt(0) || 0) % 4;
-  return `<article class="card book-card"><div class="book-top"><span class="cover tone-${tone}" aria-hidden="true">${esc(initials(b.title))}</span><div class="book-title"><h3>${esc(b.title)}</h3><p>${esc(b.author)}</p></div></div>
+  const detailHref = `/katalog/${encodeURIComponent(b.id)}`;
+  return `<article class="card book-card"><div class="book-top"><a class="cover tone-${tone}" href="${detailHref}" aria-label="Detail ${esc(b.title)}">${esc(initials(b.title))}</a><div class="book-title"><h3><a class="book-link" href="${detailHref}">${esc(b.title)}</a></h3><p>${esc(b.author)}</p></div></div>
     <div class="book-meta"><span class="badge">${esc(b.kind !== demoKind && b.classification ? classificationLabel(b.classification) : kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
     ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
@@ -80,5 +82,38 @@ export function publicCatalog(cfg, content) {
 }
 
 export const addBookPanel = `<details class="card member-add"><summary>+ Tambah Koleksi</summary><form method="post" action="/api/records" id="add-record" hidden>
-  <div class="form-grid"><div class="field"><label for="record-title">Judul</label><input id="record-title" name="title" required></div><div class="field"><label for="record-author">Pengarang</label><input id="record-author" name="author" required></div></div><button class="primary">Simpan Koleksi</button> <span class="danger" role="alert"></span></form><noscript><p class="hint">Aktifkan JavaScript untuk menambah satu judul, atau gunakan impor CSV / JSON.</p></noscript></details>
+  <div class="form-grid"><div class="field"><label for="record-title">Judul</label><input id="record-title" name="title" required></div><div class="field"><label for="record-author">Pengarang</label><input id="record-author" name="author" required></div><div class="field"><label for="record-publisher">Penerbit</label><input id="record-publisher" name="publisher"></div><div class="field"><label for="record-year">Tahun</label><input id="record-year" name="year" inputmode="numeric"></div><div class="field"><label for="record-isbn">ISBN</label><input id="record-isbn" name="isbn"></div><div class="field"><label for="record-classification">Klasifikasi (DDC)</label><input id="record-classification" name="classification" placeholder="813"></div><div class="field"><label for="record-copies">Eksemplar</label><input id="record-copies" name="copies" type="number" min="1" value="1"></div><div class="field"><label for="record-document">Tautan dokumen/PDF (https)</label><input id="record-document" name="documentUrl" type="url" placeholder="https://…"></div></div><button class="primary">Simpan Koleksi</button> <span class="danger" role="alert"></span></form><noscript><p class="hint">Aktifkan JavaScript untuk menambah satu judul, atau gunakan impor CSV / JSON.</p></noscript></details>
   <script>{const form=document.getElementById('add-record');form.hidden=false;form.addEventListener('submit',async event=>{event.preventDefault();const button=form.querySelector('button'),message=form.querySelector('[role=alert]');if(button.disabled)return;button.disabled=true;message.textContent='';try{const response=await fetch(form.action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});if(!response.ok)throw new Error();location.assign('/katalog');}catch{message.textContent='Penyimpanan tidak terkonfirmasi. Periksa katalog sebelum mencoba lagi.';button.disabled=false;}});}</script>`;
+
+export function citationFor(b) {
+  const parts = [`${b.author} (${b.year || 't.t.'}).`, `${b.title}.`];
+  if (b.publisher) parts.push(`${b.publisher}.`);
+  if (b.isbn) parts.push(`ISBN ${b.isbn}.`);
+  return parts.join(' ');
+}
+
+export function bookDetail(cfg, item, related = []) {
+  const { record: b, active, copies, available } = item;
+  const tone = (b.title.codePointAt(0) || 0) % 4;
+  const documentUrl = validDocumentUrl(b.documentUrl);
+  const ddcClass = ddcClassOf(b.classification || '');
+  const rows = [
+    ['Pengarang', b.author], ['Penerbit', b.publisher], ['Tahun terbit', b.year],
+    ['ISBN', b.isbn], ['Klasifikasi', b.classification && `${b.classification}${ddcClass ? ` · ${ddcClassLabel(ddcClass)}` : ''}`],
+    ['Jenis', kindLabel(b.kind)]
+  ].filter(([, v]) => v !== undefined && v !== null && v !== '');
+  const availability = b.kind === 'book'
+    ? `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin:1rem 0"><div class="stat"><div class="num">${numberLabel(copies)}</div><div class="lbl">Total eksemplar</div></div><div class="stat"><div class="num">${numberLabel(available)}</div><div class="lbl">Tersedia</div></div><div class="stat"><div class="num">${numberLabel(active.length)}</div><div class="lbl">Sedang dipinjam</div></div></div><p><span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia untuk dipinjam' : 'Semua eksemplar sedang dipinjam'}</span></p>`
+    : '<p><span class="badge">Tidak dipinjamkan</span></p>';
+  const content = `<nav style="margin-bottom:1rem;color:var(--muted)" aria-label="Breadcrumb"><a href="/">Beranda</a> / <a href="/katalog">Katalog</a> / <span aria-current="page">${esc(b.title)}</span></nav>
+  <article class="card" style="display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.25rem;align-items:start"><span class="cover tone-${tone}" style="width:110px;height:150px;font-size:2rem" aria-hidden="true">${esc(initials(b.title))}</span>
+  <div style="min-width:0"><p class="eyebrow">Detail Koleksi</p><h1>${esc(b.title)}</h1><p style="color:var(--muted);font-size:1.05rem">${esc(b.author)}</p>
+  ${availability}
+  ${documentUrl ? `<p><a class="btn primary" href="${esc(documentUrl)}" target="_blank" rel="noopener noreferrer">Baca dokumen (PDF) ${icon('arrow')}</a></p>` : ''}
+  <dl style="display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.6rem 1.5rem;margin:1rem 0">${rows.map(([k, v]) => `<div><dt style="color:var(--muted);font-size:.8rem">${esc(k)}</dt><dd style="margin:0;font-weight:600">${esc(v)}</dd></div>`).join('')}</dl>
+  <section><h2>Sitasi</h2><textarea readonly rows="3" style="width:100%;padding:.7rem" aria-label="Sitasi siap salin">${esc(citationFor(b))}</textarea></section>
+  </div></article>
+  ${related.length ? `<section style="margin-top:1.5rem"><h2>Koleksi Terkait</h2>${bookGrid(related)}</section>` : ''}`;
+  const editorial = resolveTheme(cfg.theme).id === 'editorial';
+  return shell(b.title, siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content${editorial ? ' editorial-catalog' : ''}" id="content">${content}</main>${publicFooter(cfg)}`), cfg.theme);
+}
