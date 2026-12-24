@@ -139,3 +139,41 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${legacyName} (TEST_MA
     await conn.end().catch(() => {});
   }
 }, 20000);
+
+const preCirculationName = 'MySqlStore MariaDB adapter: legacy schema without circulation tables migrates';
+test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${preCirculationName} (TEST_MARIADB_URL not set)` : preCirculationName, async () => {
+  if (!sqlUrl?.trim()) throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database');
+  const mysql = (await import('mysql2/promise')).default;
+  const conn = await mysql.createConnection(sqlUrl);
+  const [tables] = await conn.query('SHOW TABLES');
+  if (tables.length) { await conn.end().catch(() => {}); throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database'); }
+  const store = new MySqlStore(sqlUrl);
+  try {
+    // Historical pre-circulation install on a unicode_ci database: only
+    // config/admins/records exist, records.id carries the database
+    // collation, and there are no members/loans tables at all. Creating
+    // loans with FKs up front would fail errno 150 on collation mismatch.
+    await conn.query('CREATE TABLE app_config (k VARCHAR(64) PRIMARY KEY, v JSON NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
+    await conn.query('CREATE TABLE admins (id VARCHAR(36) PRIMARY KEY, username VARCHAR(128) UNIQUE NOT NULL, password_hash VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
+    await conn.query('CREATE TABLE records (id VARCHAR(36) PRIMARY KEY, title VARCHAR(255) NOT NULL, author VARCHAR(255) NOT NULL, kind VARCHAR(64) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
+    const config = { installed: true, profile: 'small', libraryName: 'Pra Sirkulasi', appSecret: randomUUID() };
+    await conn.query("INSERT INTO app_config(k,v) VALUES('main',?)", [JSON.stringify(config)]);
+    await conn.query('INSERT INTO records (id,title,author,kind) VALUES(?,?,?,?)', [randomUUID(), 'Buku Lama', 'Penulis', 'book']);
+
+    expect(await store.getConfig()).toEqual(config);
+    const [fks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.REFERENTIAL_CONSTRAINTS
+      WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME='loans'`);
+    expect(fks.map(f => f.name).sort()).toEqual(['fk_loans_member', 'fk_loans_record']);
+    const [migrations] = await conn.query('SELECT version FROM schema_migrations');
+    expect(migrations).toEqual([{ version: 1 }]);
+    const snapshot = await store.circulationSnapshot();
+    expect(snapshot.records).toHaveLength(1);
+    expect(snapshot.records[0]).toMatchObject({ title: 'Buku Lama', copies: 1 });
+    expect(snapshot.members).toEqual([]);
+    expect(snapshot.loans).toEqual([]);
+  } finally {
+    await store.pool?.end().catch(() => {});
+    await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config, schema_migrations').catch(() => {});
+    await conn.end().catch(() => {});
+  }
+}, 20000);
