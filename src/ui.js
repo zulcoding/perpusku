@@ -1,5 +1,5 @@
 import { cssForTheme } from './ui-css.js';
-import { resolveTheme } from './themes/index.js';
+import { heroVariant, resolveTheme } from './themes/index.js';
 
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dayFormat = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeZone: 'Asia/Jakarta' });
@@ -54,7 +54,7 @@ const logoutForm = `<form class="staff-logout" method="post" action="/logout"><b
 export const siteFrame = (header, content) => `${skipLink}<div class="site-frame">${header}<div class="site-body">${content}</div></div>${MENU_JS}`;
 
 export function publicHeader(cfg, active) {
-  if (resolveTheme(cfg.theme).id === 'editorial') {
+  if (heroVariant(resolveTheme(cfg.theme)) === 'editorial') {
     return `<header class="site-header editorial-header"><div class="wrap header-row"><a class="logo editorial-wordmark" href="/">Pustaka<span>Ku</span></a><nav id="site-nav" class="site-nav" aria-label="Navigasi publik">${navLink(['/', 'Beranda'], active)}${navLink(['/katalog', 'Katalog'], active)}<a class="btn primary" href="/login"${active === '/login' ? ' aria-current="page"' : ''}>Masuk Petugas</a></nav>${themeButton}</div></header>`;
   }
   return `<header class="site-header"><div class="wrap header-row">${brand(cfg.libraryName)}${menuToggle}<nav id="site-nav" class="site-nav" aria-label="Navigasi publik">${navLink(['/', 'Beranda'], active)}${navLink(['/katalog', 'Katalog'], active)}<a class="btn primary" href="/login"${active === '/login' ? ' aria-current="page"' : ''}>Masuk Petugas</a>${themeButton}</nav></div></header>`;
