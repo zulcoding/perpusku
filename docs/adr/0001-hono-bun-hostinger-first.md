@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-23
 - **Deciders:** Project maintainers
+- **Amendment (2026-12-24):** [ADR-0007](0007-dual-database-sqlite-mariadb.md) allows Bun-only APIs inside the planned SQLite adapter; shared code and the MariaDB/Node lane remain portable.
 
 ## Context
 
