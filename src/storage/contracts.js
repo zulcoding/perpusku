@@ -23,6 +23,7 @@
  * can pass just a generation. A stale fence rejects with STALE; a profile
  * mismatch rejects with PROFILE_LOCKED.
  * @typedef {object} SetupPort
+ * @property {() => Promise<void>} ready Validate/open storage (runs migrations); startup must await this before listening and refuse on error.
  * @property {() => Promise<StoreConfig>} getConfig Empty before installation.
  * @property {() => Promise<{config: StoreConfig, gen: number}>} getConfigSnapshot Read config and its generation together.
  * @property {(config: InstalledConfig, username: string, passwordHash: string, demo: DemoRecord) => Promise<boolean>} install
@@ -60,7 +61,7 @@
 
 /** @type {readonly (keyof Store)[]} */
 const requiredMethods = [
-  'getConfig', 'getConfigSnapshot', 'install', 'findAdmin', 'updateConfigFields',
+  'ready', 'getConfig', 'getConfigSnapshot', 'install', 'findAdmin', 'updateConfigFields',
   'listRecords', 'addRecord', 'importRecords',
   'circulationSnapshot', 'createMember', 'checkout', 'checkin',
   'exportAll', 'importAll'

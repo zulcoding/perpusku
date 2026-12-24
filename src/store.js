@@ -75,6 +75,7 @@ export class FileStore {
       if (!empty) validateBackup(data);
       this.data = { members: [], loans: [], ...data }; return this.data; })().finally(() => { this.loading = null; });
     return this.loading; }
+  async ready() { await this.load(); }
   async persist(data) { const tmp = `${this.file}.${randomUUID()}.tmp`; await writeFile(tmp, JSON.stringify(data, null, 2)); await rename(tmp, this.file); }
   async mutate(fn, fence, invalidate = false) { return this.serialize(async () => {
     const cur = await this.load();
@@ -251,7 +252,7 @@ async function migrateMariaDb(pool) {
       const [[orphans]] = await conn.query(`SELECT
         (SELECT COUNT(*) FROM loans l LEFT JOIN members m ON m.id=l.member_id WHERE m.id IS NULL) AS memberOrphans,
         (SELECT COUNT(*) FROM loans l LEFT JOIN records r ON r.id=l.record_id WHERE r.id IS NULL) AS recordOrphans`);
-      if (orphans.memberOrphans || orphans.recordOrphans)
+      if (Number(orphans.memberOrphans) || Number(orphans.recordOrphans))
         throw new Error(`migration refused: ${orphans.memberOrphans} loan(s) reference missing members, ${orphans.recordOrphans} reference missing records; resolve manually and restart`);
       // Idempotent backfill on every migration run: a crash after the ADD
       // COLUMN implicit-commits but before backfill must heal on restart,
@@ -290,18 +291,19 @@ async function withDeadlockRetry(run) {
 }
 
 export class MySqlStore {
-  constructor(url) { this.url = url; this.pool = null; this.ready = null; this.queue = Promise.resolve(); }
+  constructor(url) { this.url = url; this.pool = null; this.readyPromise = null; this.queue = Promise.resolve(); }
   serialize(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
   async db() {
-    if (!this.ready) this.ready = (async () => {
+    if (!this.readyPromise) this.readyPromise = (async () => {
       if (!this.pool) {
         const mysql = (await import('mysql2/promise')).default;
         this.pool = mysql.createPool({ uri: this.url, connectionLimit: 5, waitForConnections: true, queueLimit: 20 });
       }
       await migrateMariaDb(this.pool);
-    })().catch(e => { this.ready = null; throw e; });
-    await this.ready; return this.pool;
+    })().catch(e => { this.readyPromise = null; throw e; });
+    await this.readyPromise; return this.pool;
   }
+  async ready() { await this.db(); }
   async getConfig() { const [r] = await (await this.db()).query("SELECT v FROM app_config WHERE k='main'"); return r[0] ? (typeof r[0].v === 'string' ? JSON.parse(r[0].v) : r[0].v) : {}; }
   async getConfigSnapshot() {
     const [rows] = await (await this.db()).query(configSnapshotQuery);

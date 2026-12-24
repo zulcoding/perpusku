@@ -177,3 +177,25 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${preCirculationName} 
     await conn.end().catch(() => {});
   }
 }, 20000);
+
+const bigNumberName = 'MySqlStore MariaDB adapter: bigNumberStrings counts do not refuse migration';
+test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${bigNumberName} (TEST_MARIADB_URL not set)` : bigNumberName, async () => {
+  if (!sqlUrl?.trim()) throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database');
+  const mysql = (await import('mysql2/promise')).default;
+  const conn = await mysql.createConnection(sqlUrl);
+  const [tables] = await conn.query('SHOW TABLES');
+  if (tables.length) { await conn.end().catch(() => {}); throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database'); }
+  const url = sqlUrl + (sqlUrl.includes('?') ? '&' : '?') + 'supportBigNumbers=true&bigNumberStrings=true';
+  const store = new MySqlStore(url);
+  try {
+    // COUNT(*) arrives as the string "0" under bigNumberStrings; migration
+    // must normalize before treating orphan counts as truthy.
+    await store.ready();
+    const [migrations] = await conn.query('SELECT version FROM schema_migrations');
+    expect(migrations).toEqual([{ version: 1 }]);
+  } finally {
+    await store.pool?.end().catch(() => {});
+    await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config, schema_migrations').catch(() => {});
+    await conn.end().catch(() => {});
+  }
+}, 20000);
