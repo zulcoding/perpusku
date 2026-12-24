@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Local MariaDB test run with guaranteed datadir cleanup.
+# Datadir lives on workspace disk (.tmp/), never /tmp (512M tmpfs filled by ~113MiB/run).
+# Usage: MARIADB_HOME=/path/to/mariadb scripts/test-mariadb-local.sh [bun test args...]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+BIN="${MARIADB_HOME:+$MARIADB_HOME/bin/}"
+MARIADBD="${BIN}mariadbd"; command -v "$MARIADBD" >/dev/null || MARIADBD="${BIN}mysqld"
+INSTALL_DB="${BIN}mariadb-install-db"; command -v "$INSTALL_DB" >/dev/null || INSTALL_DB="${BIN}mysql_install_db"
+CLIENT="${BIN}mariadb"; command -v "$CLIENT" >/dev/null || CLIENT="${BIN}mysql"
+for c in "$MARIADBD" "$INSTALL_DB" "$CLIENT"; do
+  command -v "$c" >/dev/null || { echo "missing $c (set MARIADB_HOME)"; exit 1; }
+done
+
+mkdir -p .tmp
+DATADIR="$(mktemp -d "$PWD/.tmp/pk-maria.XXXXXX")"
+SOCK="$DATADIR/mysql.sock"
+PORT="${PK_MARIA_PORT:-13306}"
+PID=""
+cleanup() {
+  [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
+  [ -n "$PID" ] && wait "$PID" 2>/dev/null || true
+  rm -rf "$DATADIR"
+}
+trap cleanup EXIT INT TERM
+
+"$INSTALL_DB" --datadir="$DATADIR" --auth-root-authentication-method=normal --skip-test-db >/dev/null
+"$MARIADBD" --datadir="$DATADIR" --socket="$SOCK" --port="$PORT" --bind-address=127.0.0.1 \
+  --pid-file="$DATADIR/mysql.pid" --skip-grant-tables=0 &
+PID=$!
+for _ in $(seq 1 50); do [ -S "$SOCK" ] && break; sleep 0.2; done
+"$CLIENT" --socket="$SOCK" -uroot -e \
+  "CREATE DATABASE perpusku_test; CREATE USER 'perpusku_test'@'127.0.0.1' IDENTIFIED BY 'perpusku_test';
+   GRANT ALL ON perpusku_test.* TO 'perpusku_test'@'127.0.0.1'; FLUSH PRIVILEGES;"
+export TEST_MARIADB_URL="mysql://perpusku_test:perpusku_test@127.0.0.1:$PORT/perpusku_test?connectTimeout=5000"
+bun scripts/check-mariadb.js
+bun test "$@"
+echo "MariaDB local test done; datadir $DATADIR removed by trap."
