@@ -51,6 +51,7 @@ export function code128Bars(value) {
 export function code128Svg(value, { height = 48, label = '' } = {}) {
   const { bars, modules } = code128Bars(value);
   const rects = bars.map(bar => `<rect x="${bar.x}" y="0" width="${bar.width}" height="${height}"/>`).join('');
-  const aria = label ? ` role="img" aria-label="${label}"` : ' aria-hidden="true"';
+  const safeLabel = String(label).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  const aria = label ? ` role="img" aria-label="${safeLabel}"` : ' aria-hidden="true"';
   return `<svg class="barcode" viewBox="0 0 ${modules} ${height}" preserveAspectRatio="none"${aria}><rect width="${modules}" height="${height}" fill="#fff"/><g fill="#000">${rects}</g></svg>`;
 }

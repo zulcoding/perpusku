@@ -1,6 +1,7 @@
 import { code128Svg } from './code128.js';
 import { copiesOf, copyCode } from './circulation.js';
 import { esc } from './ui.js';
+import { isDemoRecord } from './demo-record.js';
 
 // Printable Code 128 labels (copy labels + member cards). Staff-only pages;
 // the codes printed here are exactly what the camera/USB scanner resolves.
@@ -24,13 +25,18 @@ const printStyle = `<style>
   }
 </style>`;
 
+const safeBarcode = (code, label) => {
+  try { return code128Svg(code, { label }); }
+  catch { return '<p class="sub">Barcode tidak dapat dibuat untuk kode ini; ketik kodenya manual.</p>'; }
+};
+
 const toolbar = (count, total, noun) => `<div class="action-row print-actions" style="margin-bottom:14px">
   <button class="btn primary" onclick="window.print()">Cetak ${count} ${noun}</button>
   ${total > count ? `<span class="badge warn">Ditampilkan ${count} dari ${total}; persempit koleksi/anggota untuk mencetak sisanya.</span>` : ''}
 </div>`;
 
 export function copyLabelsView(cfg, records) {
-  const books = records.filter(record => record.kind === 'book');
+  const books = records.filter(record => record.kind === 'book' && !isDemoRecord(record));
   const labels = [];
   for (const record of books) {
     for (let copy = 1; copy <= copiesOf(record) && labels.length < PRINT_CAP; copy++) {
@@ -44,7 +50,7 @@ export function copyLabelsView(cfg, records) {
     <div class="lib">${esc(cfg.libraryName)}</div>
     <div class="ttl">${esc(record.title)}</div>
     <div class="sub">${esc(record.author)}${record.classification ? ` · ${esc(record.classification)}` : ''}</div>
-    ${code128Svg(code, { label: `Barcode eksemplar ${code}` })}
+    ${safeBarcode(code, `Barcode eksemplar ${code}`)}
     <div class="code">${esc(code)}</div>
   </article>`).join('')}</div>`;
 }
@@ -57,7 +63,7 @@ export function memberCardsView(cfg, members) {
   <div class="print-sheet">${cards.map(member => `<article class="print-label member-card">
     <div class="lib">Kartu Anggota · ${esc(cfg.libraryName)}</div>
     <div class="ttl">${esc(member.name)}</div>
-    ${code128Svg(member.code, { label: `Barcode kartu anggota ${member.code}` })}
+    ${safeBarcode(member.code, `Barcode kartu anggota ${member.code}`)}
     <div class="code">${esc(member.code)}</div>
   </article>`).join('')}</div>`;
 }

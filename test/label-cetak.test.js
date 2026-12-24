@@ -42,6 +42,9 @@ test('code128 bars have quiet zones and module count matches symbols', () => {
   expect(modules).toBe(10 + 8 * 11 + 13 + 10);
   expect(bars[0].x).toBe(10);
   expect(bars.every(bar => bar.width >= 1 && bar.width <= 4)).toBe(true);
+  const evil = code128Svg('AG-001', { label: 'x" onload="alert(1)' });
+  expect(evil).not.toContain('onload="alert');
+  expect(evil).toContain('&quot;');
   const svg = code128Svg('AG-001', { label: 'Barcode AG-001' });
   expect(svg).toContain('<svg class="barcode"');
   expect(svg).toContain('aria-label="Barcode AG-001"');
@@ -56,6 +59,11 @@ test('print views cap the sheet and say so', () => {
   const members = Array.from({ length: PRINT_CAP + 1 }, (_, i) => ({ name: `Anggota ${i}`, code: `AG-${i}` }));
   expect(memberCardsView({ libraryName: 'Perpus Uji' }, members)).toContain(`Ditampilkan ${PRINT_CAP} dari ${PRINT_CAP + 1}`);
   expect(copyLabelsView({ libraryName: 'X' }, [])).toContain('Belum ada eksemplar');
+  const legacyDemo = [{ id: 'd1', title: 'Contoh Buku Demo', author: 'Tim Perpustakaan', kind: 'book', copies: 3 }];
+  expect(copyLabelsView({ libraryName: 'X' }, legacyDemo)).toContain('Belum ada eksemplar');
+  const weird = memberCardsView({ libraryName: 'X' }, [{ name: 'Éclair', code: 'AG-é' }]);
+  expect(weird).toContain('Barcode tidak dapat dibuat');
+  expect(weird).toContain('AG-é');
   expect(memberCardsView({ libraryName: 'X' }, [])).toContain('Belum ada anggota');
 });
 
