@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID, scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
-import { CirculationError, checkoutCopy, registerMember, returnLoan, validateCirculation } from './circulation.js';
+import { CirculationError, checkoutCopy, isActive, registerMember, returnLoan, validateCirculation } from './circulation.js';
 import { assertStoreContract } from './storage/contracts.js';
 
 export const hashPw = (pw) => { const s = randomBytes(16).toString('hex'); return `scrypt:${s}:${scryptSync(pw, s, 64).toString('hex')}`; };
@@ -150,7 +150,7 @@ const SELECT_MEMBERS = 'SELECT id,code,name,created_at AS createdAt FROM members
 const SELECT_LOANS = 'SELECT id,member_id AS memberId,record_id AS recordId,copy_number AS copyNumber,loaned_at AS loanedAt,due_at AS dueAt,returned_at AS returnedAt FROM loans';
 const insertRecord = (conn, r) => conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies,document_url) VALUES(?,?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies ?? 1, r.documentUrl || null]);
 const insertMember = (conn, m) => conn.query('INSERT INTO members (id,code,name,created_at) VALUES(?,?,?,?)', [m.id, m.code, m.name, m.createdAt]);
-const insertLoan = (conn, l) => conn.query('INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at) VALUES(?,?,?,?,?,?,?)', [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt]);
+const insertLoan = (conn, l) => conn.query('INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,?)', [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt, isActive(l) ? l.copyNumber : null]);
 const recordRow = row => Object.fromEntries(Object.entries(row).filter(([k, v]) => v !== null || !['publisher','year','isbn','classification','documentUrl'].includes(k)));
 const configValue = rows => rows[0] ? (typeof rows[0].v === 'string' ? JSON.parse(rows[0].v) : rows[0].v) : {};
 
@@ -170,15 +170,15 @@ const MARIA_MIGRATION_V1 = [
   `CREATE TABLE IF NOT EXISTS loans (
     id VARCHAR(36) PRIMARY KEY, member_id VARCHAR(36) NOT NULL, record_id VARCHAR(36) NOT NULL,
     copy_number INT UNSIGNED NOT NULL, loaned_at CHAR(24) NOT NULL, due_at CHAR(24) NOT NULL, returned_at CHAR(24) NULL,
-    active_copy INT UNSIGNED GENERATED ALWAYS AS (IF(returned_at IS NULL, copy_number, NULL)) PERSISTENT,
+    active_copy INT UNSIGNED NULL,
+    CHECK ((returned_at IS NULL AND active_copy IS NOT NULL AND active_copy = copy_number) OR (returned_at IS NOT NULL AND active_copy IS NULL)),
     UNIQUE KEY one_active_loan_per_copy (record_id, active_copy),
     KEY copy_history (record_id, copy_number),
     CONSTRAINT fk_loans_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE RESTRICT,
     CONSTRAINT fk_loans_record FOREIGN KEY (record_id) REFERENCES records(id) ON DELETE RESTRICT
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // Pre-PR2 upgrades, each guarded by an information_schema probe in code:
-  'records-add-missing-columns', 'loans-drop-manual-active-check',
-  'loans-active-copy-generated', 'loans-add-unique-one-active',
+  'records-add-missing-columns', 'loans-active-copy-plain', 'loans-add-active-check', 'loans-add-unique-one-active',
   'loans-add-fk-member', 'loans-add-fk-record',
 ];
 const mariaMigrationChecksum = createHash('sha256').update(MARIA_MIGRATION_V1.join('\n')).digest('hex');
@@ -207,13 +207,16 @@ async function migrateMariaDb(pool) {
       const [loanColumns] = await conn.query('SHOW COLUMNS FROM loans');
       const active = loanColumns.find(c => c.Field === 'active_copy');
       if (!active) {
-        await conn.query('ALTER TABLE loans ADD COLUMN active_copy INT UNSIGNED GENERATED ALWAYS AS (IF(returned_at IS NULL, copy_number, NULL)) PERSISTENT');
-      } else if (!/generated/i.test(active.Extra || '')) {
-        const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
-          WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK'`);
-        for (const { name } of checks) await conn.query(`ALTER TABLE loans DROP CONSTRAINT \`${name.replace(/`/g, '')}\``);
-        await conn.query('ALTER TABLE loans MODIFY COLUMN active_copy INT UNSIGNED GENERATED ALWAYS AS (IF(returned_at IS NULL, copy_number, NULL)) PERSISTENT');
+        await conn.query('ALTER TABLE loans ADD COLUMN active_copy INT UNSIGNED NULL');
+        await conn.query('UPDATE loans SET active_copy = IF(returned_at IS NULL, copy_number, NULL)');
+      } else if (/generated/i.test(active.Extra || '')) {
+        await conn.query('ALTER TABLE loans MODIFY COLUMN active_copy INT UNSIGNED NULL');
       }
+      const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK' AND CONSTRAINT_NAME='loans_active_copy_consistent'`);
+      if (!checks.length)
+        await conn.query(`ALTER TABLE loans ADD CONSTRAINT loans_active_copy_consistent
+          CHECK ((returned_at IS NULL AND active_copy IS NOT NULL AND active_copy = copy_number) OR (returned_at IS NOT NULL AND active_copy IS NULL))`);
       const [indexes] = await conn.query("SHOW INDEX FROM loans WHERE Key_name='one_active_loan_per_copy'");
       if (!indexes.length) await conn.query('ALTER TABLE loans ADD UNIQUE KEY one_active_loan_per_copy (record_id, active_copy)');
       const [fks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.REFERENTIAL_CONSTRAINTS
@@ -333,7 +336,7 @@ export class MySqlStore {
   async checkin(id, revision, fence) { return this.circulate(revision, fence, async conn => {
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=?`, [id]);
     const loan = returnLoan(loans, id);
-    const [result] = await conn.query('UPDATE loans SET returned_at=? WHERE id=? AND returned_at IS NULL', [loan.returnedAt, loan.id]);
+    const [result] = await conn.query('UPDATE loans SET returned_at=?,active_copy=NULL WHERE id=? AND returned_at IS NULL', [loan.returnedAt, loan.id]);
     if (result.affectedRows !== 1) throw new CirculationError(409, 'Pinjaman sudah dikembalikan.');
     return loan;
   }); }

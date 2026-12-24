@@ -8,7 +8,7 @@ import { hashPw, MySqlStore } from '../src/store.js';
 // Runs only against a dedicated empty disposable database, like the
 // storage contract suite; CI provides MariaDB 10.11.
 const sqlUrl = process.env.TEST_MARIADB_URL;
-const name = 'MySqlStore MariaDB adapter: migration, generated active_copy, FK, unique active loan';
+const name = 'MySqlStore MariaDB adapter: migration, active_copy check, FK, unique active loan';
 
 test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_URL not set)` : name, async () => {
   if (!sqlUrl?.trim()) throw new Error('TEST_MARIADB_URL must point to a dedicated, empty, disposable database');
@@ -29,8 +29,9 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_
     expect(migrations[0].version).toBe(1);
     expect(migrations[0].checksum).toMatch(/^[0-9a-f]{64}$/);
 
-    const [loanColumns] = await conn.query('SHOW COLUMNS FROM loans');
-    expect(loanColumns.find(c => c.Field === 'active_copy').Extra).toMatch(/generated/i);
+    const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
+      WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK'`);
+    expect(checks.map(c => c.name)).toContain('loans_active_copy_consistent');
     const [fks] = await conn.query(`SELECT CONSTRAINT_NAME AS name, DELETE_RULE AS rule
       FROM information_schema.REFERENTIAL_CONSTRAINTS
       WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME='loans' ORDER BY name`);
@@ -53,8 +54,12 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_
     // The database itself rejects a second active loan for the same copy,
     // an orphan member, and deleting a referenced record.
     const insertRaw = (id, memberId, recordId, returnedAt) => conn.query(
-      'INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at) VALUES(?,?,?,?,?,?,?)',
-      [id, memberId, recordId, 1, loan.loanedAt, loan.dueAt, returnedAt]);
+      'INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,?)',
+      [id, memberId, recordId, 1, loan.loanedAt, loan.dueAt, returnedAt, returnedAt ? null : 1]);
+    // CHECK ties active_copy to returned_at for any writer, not just the app.
+    await expect(conn.query(
+      'INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,1)',
+      [randomUUID(), member.id, record.id, 2, loan.loanedAt, loan.dueAt, loan.loanedAt])).rejects.toThrow();
     await expect(insertRaw(randomUUID(), member.id, record.id, null)).rejects.toMatchObject({ code: 'ER_DUP_ENTRY' });
     await expect(insertRaw(randomUUID(), randomUUID(), record.id, null))
       .rejects.toMatchObject({ code: 'ER_NO_REFERENCED_ROW_2' });
