@@ -6,7 +6,7 @@
 
 ## Context
 
-Small libraries need a database that runs without a separate server; Hostinger deployments may need a managed database because their app directory is not durable. Both should run the same application and circulation rules. Today, `FileStore` persists JSON, and `MySqlStore` uses real `mysql2` connections. There is no SQLite adapter or backend picker yet. The current SQL schema uses an application-maintained `active_copy` and does not define the loan foreign keys below. This ADR records the target; PR1 does not change production storage or installation behavior.
+Small libraries need a database that runs without a separate server; Hostinger deployments may need a managed database because their app directory is not durable. Both should run the same application and circulation rules. Today, `FileStore` persists JSON, and `MySqlStore` uses real `mysql2` connections. There is no SQLite adapter or backend picker yet. PR1 recorded this target without changing production storage; PR2 hardens the MariaDB adapter to it: hand-written migration v1 recorded in `schema_migrations` with a checksum that refuses startup on mismatch, `active_copy` consistency CHECK + unique key, loan foreign keys `ON DELETE RESTRICT`, a five-connection pool, row locks in a consistent order, and bounded whole-transaction retry on deadlock or lock-wait timeout. Every migration statement is idempotent (MariaDB DDL implicit-commits), so a crash mid-migration or a pre-PR2 database upgrades by rerunning from the top under a named lock; the version row is written last.
 
 ## Decision
 
@@ -19,7 +19,7 @@ Checkout and checkin are each a single atomic port operation: validate the confi
 ### Schema and concurrency
 
 - Use canonical UUID strings (`TEXT` in SQLite, `CHAR(36)` in MariaDB), integer booleans constrained to `0` or `1`, fixed-format UTC ISO 8601 text with milliseconds and `Z`, integer rupiah, and JSON encoded in `TEXT`/`LONGTEXT`. Compute normalized search keys in shared JavaScript rather than relying on dialect-specific collation or case folding.
-- Enforce one active loan per `(record_id, copy_number)` in the database as well as the domain. In SQLite, use a unique partial index on those columns `WHERE returned_at IS NULL`. In MariaDB, use `active_copy INT GENERATED ALWAYS AS (CASE WHEN returned_at IS NULL THEN copy_number ELSE NULL END) PERSISTENT` and `UNIQUE (record_id, active_copy)`. Returned loans have `NULL` in the generated column and can coexist in history. Require foreign keys from loans to members and records with `ON DELETE RESTRICT`.
+- Enforce one active loan per `(record_id, copy_number)` in the database as well as the domain. In SQLite, use a unique partial index on those columns `WHERE returned_at IS NULL`. In MariaDB, a generated `active_copy` was the original design, but MariaDB 10.11 rejects both `CASE` and `IF()` in generated-column expressions (verified in CI, PR2). Instead `active_copy` is app-maintained with a database CHECK tying it to `returned_at`/`copy_number` — active loans must carry `active_copy = copy_number`, returned loans must carry `NULL` — plus `UNIQUE (record_id, active_copy)`. The CHECK makes the invariant hold for any writer, and returned loans (`NULL`) coexist in history. Require foreign keys from loans to members and records with `ON DELETE RESTRICT`.
 - SQLite: one connection in one app process on a persistent local filesystem, with WAL, `synchronous=FULL`, `foreign_keys=ON`, and a bounded `busy_timeout` (5 seconds initially). Use native synchronous `.immediate()` writes and bound any retries for `SQLITE_BUSY`.
 - MariaDB: InnoDB and a small pool (3–5 connections). Lock relevant rows with `SELECT ... FOR UPDATE` in a consistent order; retry only eligible deadlocks with a bounded attempt count, retrying the whole transaction and rechecking its preconditions.
 - Maintain hand-written migration pairs with the same logical version for each dialect. Record applied versions and checksums in `schema_migrations` and refuse to proceed on checksum mismatch. Account for MariaDB DDL implicit commits rather than assuming SQLite's transactional DDL semantics.
@@ -54,7 +54,7 @@ Checkout and checkin are each a single atomic port operation: validate the confi
 Use one storage contract suite against both real databases in CI, with MariaDB pinned to `10.11`. CI must fail on connection or setup errors, not skip. Add engine-specific tests for constraints, migration failure/retry, and concurrent writes without mocking the database. PR1 starts with shared characterization against FileStore and MariaDB; SQLite joins the suite when implemented.
 
 1. Record this decision, extract the current contract, and add MariaDB CI and characterization (this PR).
-2. Harden the MariaDB adapter, schema/migrations, and transaction and concurrency tests.
+2. Harden the MariaDB adapter, schema/migrations, and transaction and concurrency tests (PR2: migration v1 + checksum, `active_copy` CHECK + unique, FKs, pool cap, deadlock retry, MariaDB-specific constraint tests, circulation SQL suite wired into CI).
 3. Implement the SQLite adapter and migrations and run the same contract suite against it in CI.
 4. Add first-run backend selection and durable installation metadata with fail-closed startup.
 5. Add versioned export/import and a maintenance-mode migration path with verification and rollback.

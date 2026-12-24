@@ -577,22 +577,22 @@ test('legacy file data loads without dropping records or creating fixture member
   expect(await new FileStore(store.dir).exportAll()).toEqual({ ...legacy, members: [], loans: [] });
 }));
 
-const sqlTestUrl = process.env.CIRCULATION_TEST_MYSQL_URL;
+const sqlTestUrl = process.env.CIRCULATION_TEST_MYSQL_URL || process.env.TEST_MARIADB_URL;
 // Opt-in: a disposable empty DB is mandatory; the test never drops existing tables.
 async function withSql(fn) {
   const stores = [];
   const open = () => { const store = makeStore({ DATABASE_URL: sqlTestUrl }); stores.push(store); return store; };
   const mysql = (await import('mysql2/promise')).default;
   const conn = await mysql.createConnection(sqlTestUrl);
+  const [tables] = await conn.query('SHOW TABLES');
+  if (tables.length) { await conn.end().catch(() => {}); throw new Error('use a dedicated empty DB'); }
   try {
-    const [tables] = await conn.query('SHOW TABLES');
-    expect(tables, 'use a dedicated empty DB').toEqual([]);
     try { await fn(open(), open); }
     finally {
-      await Promise.all(stores.map(store => store.pool?.end()));
-      await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config');
+      await Promise.allSettled(stores.map(store => store.pool?.end()));
+      await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config, schema_migrations').catch(() => {});
     }
-  } finally { await conn.end(); }
+  } finally { await conn.end().catch(() => {}); }
 }
 test.skipIf(!sqlTestUrl)('MySQL-compatible store: desk, concurrent checkout, and restore across pools', async () => {
   await withSql(async (store, open) => {
