@@ -142,6 +142,9 @@ for (const theme of ['lontar', 'arunika']) {
     const fresh = await login(app);
     expect(fresh).not.toBe(cookie);
     expect((await app.request('/sirkulasi', auth(fresh))).status).toBe(200);
+    const staleNotice = await (await app.request('/login?keluar=1', auth(fresh))).text();
+    expect(staleNotice).not.toContain('Anda sudah keluar.');
+    expect((await app.request('/api/records', auth(fresh))).status).toBe(200);
     const data = { ...backup, config: { ...backup.config, sessionEpoch: before.config.sessionEpoch } };
     expect((await app.request('/api/restore', json(data, fresh))).status).toBe(200);
     expect((await app.request('/api/records', auth(cookie))).status).toBe(401);
