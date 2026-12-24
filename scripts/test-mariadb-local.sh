@@ -18,12 +18,17 @@ DATADIR="$(mktemp -d "$PWD/.tmp/pk-maria.XXXXXX")"
 SOCK="$DATADIR/mysql.sock"
 PORT="${PK_MARIA_PORT:-13306}"
 PID=""
+CLEANED=0
 cleanup() {
+  [ "$CLEANED" = 1 ] && return
+  CLEANED=1
   [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
   [ -n "$PID" ] && wait "$PID" 2>/dev/null || true
   rm -rf "$DATADIR"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 "$INSTALL_DB" --datadir="$DATADIR" --auth-root-authentication-method=normal --skip-test-db >/dev/null
 "$MARIADBD" --datadir="$DATADIR" --socket="$SOCK" --port="$PORT" --bind-address=127.0.0.1 \
