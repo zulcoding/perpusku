@@ -569,3 +569,34 @@ test('slice6 Dot fixes: selector conflict, checkin inference, atomic receipt rep
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('slice6 ledger eviction retains checkin receipts longest (Mia P2-2)', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const book = await store.addRecord({ title: 'Buku Evict', author: 'X', copies: 1, kind: 'book' }, fence);
+    const { revision } = await store.circulationSnapshot();
+    await store.createMember({ code: 'AG-001', name: 'Dewi' }, revision);
+    const hex = n => n.toString(16).padStart(64, '0');
+    const seeded = [
+      { id: hex(1), digest: hex(2), kind: 'checkin', result: { loanId: 'old-return' }, at: '2026-01-01T00:00:00.000Z' },
+      ...Array.from({ length: 999 }, (_, i) => ({
+        id: hex(100 + i), digest: hex(200 + i), kind: 'checkout', result: {}, at: '2026-01-01T00:00:00.000Z',
+      })),
+    ];
+    await store.transitionConfig(() => ({ fields: { mcpLedger: seeded } }), fence, 'school');
+    const circ = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Meja', scopes: ['circulation:write'] }), fence, 'school');
+    const handle = createMcpHandler({ store, token: circ.plaintext });
+    const loan = payload(await call(handle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'evict-check-01',
+    }));
+    expect(loan.ok).toBe(true);
+    const ledger = (await store.getConfig()).mcpLedger;
+    expect(ledger).toHaveLength(1000);
+    expect(ledger.some(e => e.kind === 'checkin' && e.result.loanId === 'old-return')).toBe(true);
+    expect(ledger.some(e => e.id === hex(100))).toBe(false);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});

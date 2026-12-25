@@ -86,8 +86,15 @@ function receiptPrior(config, receipt) {
 function recordReceipt(config, receipt, loan) {
   const result = receipt.resultFor(loan);
   const entries = (Array.isArray(config.mcpLedger) ? config.mcpLedger : []).filter(e => e?.id !== receipt.id);
-  entries.push({ id: receipt.id, digest: receipt.digest, result, at: receipt.at });
-  config.mcpLedger = entries.slice(-RECEIPT_CAP);
+  entries.push({ id: receipt.id, digest: receipt.digest, kind: receipt.kind || null, result, at: receipt.at });
+  // Evict oldest checkout receipts first: checkout replay stays safe via
+  // deterministic loanId even after eviction, checkin replay does not
+  // (Mia PR#39 P2-2), so checkin receipts are retained longest.
+  while (entries.length > RECEIPT_CAP) {
+    const at = entries.findIndex(e => e?.kind !== 'checkin');
+    entries.splice(at === -1 ? 0 : at, 1);
+  }
+  config.mcpLedger = entries;
   return { loan, duplicate: false, result };
 }
 
