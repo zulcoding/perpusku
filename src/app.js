@@ -12,6 +12,7 @@ import { landingPage } from './landing-ui.js';
 import { loginError, loginPage } from './login-ui.js';
 import { DEFAULT_THEME, resolveTheme, THEMES, withConfigTheme } from './themes/index.js';
 import { applyBuiltin, applyDraft, deleteDraft, proposeDraft, rollbackRevision, sanitizeDrafts, sanitizeRevisions, themeRevisionOf } from './themes/drafts.js';
+import { createToken, revokeToken, sanitizeTokens } from './mcp/tokens.js';
 import { PREVIEW_SURFACES, renderThemePreview } from './themes/preview.js';
 import { dashboardView, reportsView } from './staff-ui.js';
 import { copyLabelsView, memberCardsView } from './print-ui.js';
@@ -46,6 +47,15 @@ const themeDraftsPanel = cfg => {
   const draftRows = drafts.map(d => `<div class="switch-row"><span><strong>${esc(d.package.name)}</strong><small>${esc(d.package.id)} · digest ${esc(d.digest.slice(0, 12))}… · oleh ${esc(d.by)} · ${esc(d.at.slice(0, 10))}</small></span><span class="action-row"><a class="btn ghost" href="/pengaturan/pratinjau-tema?draft=${encodeURIComponent(d.id)}">Pratinjau</a><form method="post" action="/pengaturan/tema/draf/terapkan"><input type="hidden" name="draftId" value="${esc(d.id)}"><input type="hidden" name="digest" value="${esc(d.digest)}"><input type="hidden" name="expectedRevision" value="${revision}"><button class="primary">Terapkan</button></form><form method="post" action="/pengaturan/tema/draf/hapus"><input type="hidden" name="draftId" value="${esc(d.id)}"><button class="ghost">Hapus</button></form></span></div>`).join('');
   const revisionRows = revisions.map(r => `<div class="switch-row"><span><strong>Revisi ${r.revision}: ${esc(r.themeId)}</strong><small>${esc(r.action)} · oleh ${esc(r.by)} · ${esc(r.at.slice(0, 10))}${r.digest ? ` · digest ${esc(r.digest.slice(0, 12))}…` : ''}</small></span>${r.revision === revision ? '<span class="badge">Aktif</span>' : `<form method="post" action="/pengaturan/tema/rollback"><input type="hidden" name="revision" value="${r.revision}"><input type="hidden" name="expectedRevision" value="${revision}"><button class="ghost">Kembali ke revisi ini</button></form>`}</div>`).join('');
   return `<div class="card" style="margin-top:18px"><div class="section-head"><h3>Draf Tema (MCP)</h3></div><p class="hint">Tempel paket tema <span class="mono">perpusku-theme/1</span> dari model/AI. Draf tidak mengubah tampilan sampai admin menerapkannya. Revisi tema saat ini: ${revision}.</p><form method="post" action="/pengaturan/tema/draf"><div class="field"><label for="themePackage">Paket tema (JSON)</label><textarea id="themePackage" name="package" rows="6" required maxlength="70000" placeholder='{"schema":"perpusku-theme/1",...}'></textarea></div><button class="primary">Simpan sebagai Draf</button></form>${drafts.length ? `<div style="margin-top:18px">${draftRows}</div>` : '<p class="hint" style="margin-top:12px">Belum ada draf tema.</p>'}${revisions.length ? `<div style="margin-top:18px"><p class="hint">Riwayat revisi tema</p>${revisionRows}</div>` : ''}</div>`;
+};
+
+// Slice 4 pairing tokens: plaintext shown once at creation, only the hash
+// is stored. Default scope theme:read + theme:propose; no apply scope
+// exists. Revocation is immediate (checked on every MCP call).
+const mcpTokensPanel = cfg => {
+  const tokens = sanitizeTokens(cfg);
+  const rows = tokens.map(t => `<div class="switch-row"><span><strong>${esc(t.label)}</strong><small>${esc(t.scopes.join(' + '))} · dibuat ${esc(t.createdAt.slice(0, 10))} · kedaluwarsa ${esc(t.expiresAt.slice(0, 10))}${t.lastUsedAt ? ` · terakhir dipakai ${esc(t.lastUsedAt.slice(0, 10))}` : ''}${t.revokedAt ? ' · DICABUT' : ''}</small></span>${t.revokedAt ? '<span class="badge warn">Dicabut</span>' : `<span class="action-row"><form method="post" action="/pengaturan/mcp/token/cabut"><input type="hidden" name="tokenId" value="${esc(t.id)}"><button class="ghost">Cabut</button></form></span>`}</div>`).join('');
+  return `<div class="card" style="margin-top:18px"><div class="section-head"><h3>Token MCP</h3></div><p class="hint">Token pasangan untuk model AI lewat MCP stdio: model bisa membaca konteks desain, memvalidasi, pratinjau, dan mengusulkan draf tema. Model tidak bisa menerapkan tema — persetujuan tetap di panel Draf Tema. Token hanya ditampilkan sekali saat dibuat. MCP stdio memerlukan backend MariaDB (DATABASE_URL); instalasi FileStore tidak didukung untuk MCP.</p><form method="post" action="/pengaturan/mcp/token"><div class="field"><label for="mcpLabel">Label</label><input id="mcpLabel" name="label" maxlength="80" placeholder="mis. Claude di laptop admin"></div><div class="form-grid"><div class="field"><label for="mcpScope">Izin</label><select id="mcpScope" name="scope"><option value="propose" selected>Baca + usulkan draf</option><option value="read">Baca saja</option></select></div><div class="field"><label for="mcpTtl">Berlaku</label><select id="mcpTtl" name="ttlDays"><option value="1">1 hari</option><option value="7">7 hari</option><option value="30" selected>30 hari</option><option value="90">90 hari</option></select></div></div><button class="primary">Buat Token MCP</button></form>${tokens.length ? `<div style="margin-top:18px">${rows}</div>` : '<p class="hint" style="margin-top:12px">Belum ada token MCP.</p>'}</div>`;
 };
 
 function trustedPost(c, publicOrigin) {
@@ -230,7 +240,7 @@ export function createApp(store = makeStore(), env = process.env) {
     <details style="margin-top:18px"><summary>Reset Jenis Perpustakaan</summary><p class="text2">Reset hanya mengubah jenis. Koleksi, anggota, riwayat pinjaman, akun admin, dan pengaturan lainnya tetap tersimpan.</p>
     <form method="post" action="/pengaturan/reset-jenis"><div class="field"><label for="newProfile">Jenis baru</label><select id="newProfile" name="newProfile" required><option value="" selected disabled>Pilih jenis baru</option>${PROFILES.filter(p => p !== g.cfg.profile).map(p => `<option value="${p}">${PROFILE_LABEL[p]}</option>`).join('')}</select></div>
     <div class="field"><label for="resetPassword">Kata sandi admin saat ini</label><input id="resetPassword" name="password" type="password" autocomplete="current-password" required></div><div class="field"><label class="confirm-reset"><input type="checkbox" name="confirm" value="yes" required> Saya mengonfirmasi perubahan jenis perpustakaan.</label></div><button class="primary">Reset Jenis Perpustakaan</button></form></details></div></div>
-    <div>${themePicker(g.cfg)}${themeDraftsPanel(g.cfg)}<div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
+    <div>${themePicker(g.cfg)}${themeDraftsPanel(g.cfg)}${mcpTokensPanel(g.cfg)}<div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
   });
 
   // Slice 2 admin side-by-side preview: candidate built-in rendered against
@@ -348,6 +358,28 @@ export function createApp(store = makeStore(), env = process.env) {
     const result = await saveTransition(c, cfg => rollbackRevision(cfg, { revision: Number(f?.revision), expectedRevision: Number(f?.expectedRevision), by: g.user }), g);
     if (result.error) return result.error;
     if (!result.ok) return c.text(result.code === 'STALE_REVISION' ? STALE_CONFIG : 'Revisi tema tidak ditemukan.', result.code === 'STALE_REVISION' ? 409 : 404);
+    return c.redirect('/pengaturan');
+  });
+  app.post('/pengaturan/mcp/token', async c => {
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    c.header('Cache-Control', 'no-store');
+    const f = await c.req.parseBody({ all: true }).catch(() => null);
+    const scopes = f?.scope === 'read' ? ['theme:read'] : ['theme:read', 'theme:propose'];
+    const result = await saveTransition(c, cfg => createToken(cfg, {
+      label: typeof f?.label === 'string' ? f.label : '', scopes, ttlDays: Number(f?.ttlDays),
+    }), g);
+    if (result.error) return result.error;
+    if (!result.ok) return c.text(result.message, 422);
+    // Plaintext exactly once, in this no-store response; config holds only
+    // the hash. Never put the token in a redirect URL or log.
+    return c.html(layout(g.cfg, g.user, '/pengaturan', 'Token MCP Dibuat', 'Salin token ini sekarang; token tidak akan ditampilkan lagi.', `<div class="card"><p class="hint">Label: ${esc(result.entry.label)} · izin ${esc(result.entry.scopes.join(' + '))} · kedaluwarsa ${esc(result.entry.expiresAt.slice(0, 10))}</p><div class="field"><label for="mcpPlaintext">Token MCP (sekali tampil)</label><input id="mcpPlaintext" readonly value="${esc(result.plaintext)}" onclick="this.select()"></div><p class="hint">Pasang di konfigurasi MCP client sebagai env <span class="mono">PERPUSKU_MCP_TOKEN</span> untuk <span class="mono">scripts/mcp-stdio.js</span>. Cabut kapan saja di Pengaturan; pencabutan berlaku seketika.</p><a class="btn primary" href="/pengaturan">Kembali ke Pengaturan</a></div>`));
+  });
+  app.post('/pengaturan/mcp/token/cabut', async c => {
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const f = await c.req.parseBody({ all: true }).catch(() => null);
+    const result = await saveTransition(c, cfg => revokeToken(cfg, f?.tokenId), g);
+    if (result.error) return result.error;
+    if (!result.ok) return c.text('Token MCP tidak ditemukan.', 404);
     return c.redirect('/pengaturan');
   });
   app.post('/pengaturan/reset-jenis', async c => {

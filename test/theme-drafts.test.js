@@ -147,7 +147,7 @@ test('concurrent approvals: exactly one wins, ledger intact; concurrent proposes
     const store = new FileStore(dir);
     await store.install(
       { installed: true, theme: 'editorial', libraryName: 'Perpus CAS', profile: 'school', appSecret: 'x'.repeat(32), sessionEpoch: 'epoch-1' },
-      'admin', 'scrypt:unused', { title: 'Demo', author: 'Demo', kind: 'demo' },
+      'admin', `scrypt:${'a'.repeat(32)}:${'b'.repeat(128)}`, { title: 'Demo', author: 'Demo', kind: 'demo' },
     );
     const fence = { gen: 0, sessionEpoch: 'epoch-1' };
     const pkgA = senja();

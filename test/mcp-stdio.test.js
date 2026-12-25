@@ -1,0 +1,338 @@
+import { expect, test } from 'bun:test';
+import { createMcpHandler } from '../src/mcp/server.js';
+import { authenticateToken, createToken, hashToken, revokeToken, sanitizeTokens } from '../src/mcp/tokens.js';
+import { sanitizeDrafts } from '../src/themes/drafts.js';
+
+const senja = () => ({
+  schema: 'perpusku-theme/1', id: 'senja-pustaka', name: 'Senja Pustaka', version: '1.0.0',
+  author: 'model/user label', description: 'Contoh dari dokumen desain.',
+  tokens: {
+    light: { bg: '#fbf1e7', surface: '#fffaf4', ink: '#3a2118', muted: '#7a5741', border: '#efd9c4', brand: '#a3441f', onBrand: '#fff6ec', brandSoft: '#f7e0cd', accent: '#e9a13b', hero: '#8f3c1e', onHero: '#fff3e4' },
+    dark: { bg: '#241611', surface: '#312016', ink: '#f7e8da', muted: '#d8bda6', border: '#5a3d2c', brand: '#f0a878', onBrand: '#33190c', brandSoft: '#4a2c1c', accent: '#e9a13b', hero: '#3a2013', onHero: '#f7e8da' },
+    typography: { display: 'serif', body: 'sans', scale: 'regular', headingWeight: 700 },
+    shape: { radius: 14, cardRadius: 18, button: 'pill', shadow: 'soft', density: 'regular' },
+  },
+  blocks: {
+    nav: { variant: 'topbar' },
+    hero: { variant: 'editorial', art: 'pattern', align: 'left', search: 'pill' },
+    stats: { variant: 'cards' }, featured: { variant: 'grid', count: 8 }, visit: { variant: 'strip' },
+  },
+  order: ['hero', 'stats', 'featured', 'visit'],
+  components: { bookCard: 'card', badge: 'soft', tabs: 'pill' },
+});
+
+async function fixture() {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { FileStore } = await import('../src/store.js');
+  const dir = await mkdtemp(join(tmpdir(), 'pk-mcp-'));
+  const store = new FileStore(dir);
+  await store.install(
+    { installed: true, theme: 'editorial', libraryName: 'Perpus MCP', profile: 'school', appSecret: 'x'.repeat(32), sessionEpoch: 'epoch-1' },
+    'admin', `scrypt:${'a'.repeat(32)}:${'b'.repeat(128)}`, { title: 'Demo', author: 'Demo', kind: 'demo' },
+  );
+  const fence = { gen: 0, sessionEpoch: 'epoch-1' };
+  const created = await store.transitionConfig(cfg => createToken(cfg, { label: 'Model uji' }), fence, 'school');
+  return { dir, store, fence, token: created.plaintext, entry: created.entry };
+}
+
+const call = (handle, name, args = {}, id = 1) =>
+  handle({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+const payload = response => JSON.parse(response.result.content[0].text);
+
+test('protocol handshake, tool list has no apply/patron tools', async () => {
+  const { dir, store, token } = await fixture();
+  try {
+    const handle = createMcpHandler({ store, token });
+    const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+    expect(init.result.serverInfo.name).toBe('perpusku-theme');
+    expect(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
+    const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    const names = list.result.tools.map(t => t.name);
+    expect(names).toEqual(['get_design_context', 'list_themes', 'get_theme', 'validate_theme', 'preview_theme', 'propose_theme']);
+    expect(names.some(n => /apply|rollback|delete|member|loan|catalog_write/.test(n))).toBe(false);
+    expect((await handle({ jsonrpc: '2.0', id: 3, method: 'nope' })).error.code).toBe(-32601);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('propose-only flow: context, validate, preview, propose, own-draft visibility', async () => {
+  const { dir, store, token, entry } = await fixture();
+  try {
+    const handle = createMcpHandler({ store, token });
+    const context = payload(await call(handle, 'get_design_context'));
+    expect(context.activeTheme.id).toBe('editorial');
+    expect(context.library.name).toBe('Perpus MCP');
+    expect(JSON.stringify(context)).not.toContain('appSecret');
+    const invalid = senja(); invalid.css = 'body{}';
+    expect(payload(await call(handle, 'validate_theme', { package: invalid })).ok).toBe(false);
+    const preview = payload(await call(handle, 'preview_theme', { package: senja(), surface: 'landing' }));
+    expect(preview.ok).toBe(true);
+    expect(preview.html).toContain('data-theme="senja-pustaka"');
+    expect(preview.html).not.toContain('Perpus MCP'); // fixture data only
+    const proposed = payload(await call(handle, 'propose_theme', { package: senja() }));
+    expect(proposed.ok).toBe(true);
+    expect(proposed.note).toContain('not applied');
+    const config = await store.getConfig();
+    expect(config.theme).toBe('editorial'); // propose never applies
+    const drafts = sanitizeDrafts(config);
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].by).toBe(`mcp:${entry.id}`);
+    const listed = payload(await call(handle, 'list_themes'));
+    expect(listed.ownDrafts).toHaveLength(1);
+    expect(payload(await call(handle, 'get_theme', { id: proposed.draftId })).id).toBe('senja-pustaka');
+    expect(payload(await call(handle, 'get_theme', { id: 'editorial' })).id).toBe('editorial');
+    // A second token cannot see the first token's draft.
+    const other = await store.transitionConfig(cfg => createToken(cfg, { label: 'Model lain' }), { gen: 0, sessionEpoch: 'epoch-1' }, 'school');
+    const otherHandle = createMcpHandler({ store, token: other.plaintext });
+    expect(payload(await call(otherHandle, 'list_themes')).ownDrafts).toEqual([]);
+    expect((await call(otherHandle, 'get_theme', { id: proposed.draftId })).result.isError).toBe(true);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('auth: wrong, expired, revoked, and read-only tokens are rejected per scope', async () => {
+  const { dir, store, token, entry, fence } = await fixture();
+  try {
+    const wrong = createMcpHandler({ store, token: 'pk_mcp_wrong' });
+    expect((await call(wrong, 'list_themes')).result.isError).toBe(true);
+    const readOnly = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Baca saja', scopes: ['theme:read'] }), fence, 'school');
+    const readHandle = createMcpHandler({ store, token: readOnly.plaintext });
+    expect(payload(await call(readHandle, 'list_themes')).builtins).toHaveLength(3);
+    const denied = await call(readHandle, 'propose_theme', { package: senja() });
+    expect(denied.result.isError).toBe(true);
+    expect(denied.result.content[0].text).toContain('theme:propose');
+    // Revocation takes effect immediately, mid-session.
+    const handle = createMcpHandler({ store, token });
+    expect(payload(await call(handle, 'list_themes')).builtins).toHaveLength(3);
+    await store.transitionConfig(cfg => revokeToken(cfg, entry.id), fence, 'school');
+    expect((await call(handle, 'list_themes')).result.isError).toBe(true);
+    // Expiry.
+    const cfg = await store.getConfig();
+    expect(authenticateToken(cfg, readOnly.plaintext, { now: new Date(Date.now() + 31 * 86_400_000) })).toBeNull();
+    // Plaintext never stored; only its hash.
+    expect(JSON.stringify(cfg)).not.toContain(token);
+    expect(JSON.stringify(cfg)).toContain(hashToken(token));
+    // Tampered scope in stored config is dropped by the whitelist.
+    const tampered = { mcpTokens: [{ ...sanitizeTokens(cfg)[0], scopes: ['theme:apply'] }] };
+    expect(sanitizeTokens(tampered)).toEqual([]);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('admin token routes: create shows plaintext once, revoke works, anon blocked', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createApp } = await import('../src/app.js');
+  const { FileStore } = await import('../src/store.js');
+  const dir = await mkdtemp(join(tmpdir(), 'pk-mcp-admin-'));
+  try {
+    const store = new FileStore(dir);
+    const app = createApp(store, {});
+    const form = (values, cookie) => ({
+      method: 'POST',
+      headers: { 'x-pustakaku-client': '1', 'content-type': 'application/x-www-form-urlencoded', ...(cookie ? { cookie } : {}) },
+      body: new URLSearchParams(values),
+    });
+    await app.request('/install', form({
+      libraryName: 'Perpus Token', profile: 'school', adminName: 'Admin',
+      username: 'admin', password: 'password123', password2: 'password123',
+    }));
+    expect((await app.request('/pengaturan/mcp/token', form({ label: 'x' }))).headers.get('location')).toBe('/login');
+    const login = await app.request('/login', form({ username: 'admin', password: 'password123' }));
+    const cookie = login.headers.get('set-cookie')?.split(';')[0];
+    const created = await app.request('/pengaturan/mcp/token', form({ label: 'Claude laptop', scope: 'propose', ttlDays: '7' }, cookie));
+    expect(created.status).toBe(200);
+    expect(created.headers.get('cache-control')).toContain('no-store');
+    const html = await created.text();
+    const plaintext = html.match(/value="(pk_mcp_[^"]+)"/)[1];
+    const config = await store.getConfig();
+    expect(JSON.stringify(config)).not.toContain(plaintext);
+    expect(sanitizeTokens(config)).toHaveLength(1);
+    const pengaturan = await (await app.request('/pengaturan', { headers: { cookie } })).text();
+    expect(pengaturan).toContain('Token MCP');
+    expect(pengaturan).toContain('Claude laptop');
+    expect(pengaturan).not.toContain(plaintext);
+    const tokenId = sanitizeTokens(config)[0].id;
+    expect((await app.request('/pengaturan/mcp/token/cabut', form({ tokenId }, cookie))).status).toBe(302);
+    expect(authenticateToken(await store.getConfig(), plaintext)).toBeNull();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('stdio subprocess refuses FileStore/DATA_DIR before opening store (Dot PR#36 R2 P1)', async () => {
+  const { dir, token } = await fixture();
+  try {
+    const { readFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const before = await readFile(join(dir, 'db.json'), 'utf8');
+    const env = { ...process.env, PERPUSKU_MCP_TOKEN: token, DATA_DIR: dir };
+    delete env.DATABASE_URL;
+    const proc = Bun.spawn(['bun', 'scripts/mcp-stdio.js'], {
+      cwd: new URL('..', import.meta.url).pathname,
+      env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+    });
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
+    await proc.stdin.end();
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(await proc.exited).toBe(1);
+    expect(out).toBe(''); // protocol channel stays clean on refusal
+    expect(err).toContain('requires DATABASE_URL (MariaDB)');
+    expect(err).toContain('FileStore/DATA_DIR');
+    // Refused before opening the store: db.json byte-identical, no lock debris.
+    expect(await readFile(join(dir, 'db.json'), 'utf8')).toBe(before);
+    const { readdir } = await import('node:fs/promises');
+    expect((await readdir(dir)).sort()).toEqual(['db.json']);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+const sqlTestUrl = process.env.CIRCULATION_TEST_MYSQL_URL || process.env.TEST_MARIADB_URL;
+// MariaDB is the only concurrent MCP backend: two pools (web + MCP) on one
+// DB must see revoke/propose/unrelated writes without stale overwrite.
+// Opt-in like circulation: disposable empty DB, tables dropped after.
+test.skipIf(!sqlTestUrl)('MariaDB two pools: propose, revoke, unrelated data preserved (Dot PR#36 R2 P1)', async () => {
+  const { makeStore } = await import('../src/store.js');
+  const mysql = (await import('mysql2/promise')).default;
+  const conn = await mysql.createConnection(sqlTestUrl);
+  const stores = [];
+  const open = () => { const store = makeStore({ DATABASE_URL: sqlTestUrl }); stores.push(store); return store; };
+  try {
+    const [tables] = await conn.query('SHOW TABLES');
+    if (tables.length) throw new Error('use a dedicated empty DB');
+    const web = open();
+    const mcp = open();
+    await web.install(
+      { installed: true, theme: 'editorial', libraryName: 'Perpus MCP SQL', profile: 'school', appSecret: 'x'.repeat(32), sessionEpoch: 'epoch-1' },
+      'admin', `scrypt:${'a'.repeat(32)}:${'b'.repeat(128)}`, { title: 'Demo', author: 'Demo', kind: 'demo' },
+    );
+    const fence = { gen: 0, sessionEpoch: 'epoch-1' };
+    const created = await web.transitionConfig(cfg => createToken(cfg, { label: 'Model SQL' }), fence, 'school');
+    const handle = createMcpHandler({ store: mcp, token: created.plaintext });
+    expect(payload(await call(handle, 'propose_theme', { package: senja() })).ok).toBe(true);
+    // Unrelated web write after the MCP propose must not drop the draft,
+    // and the MCP draft must not drop the web record.
+    await web.addRecord({ title: 'Buku SQL', author: 'Penulis', kind: 'book', copies: 1 }, fence);
+    await web.updateConfigFields({ address: 'Jl. SQL' }, fence, 'school');
+    const fresh = await open().getConfig();
+    expect(fresh.address).toBe('Jl. SQL');
+    expect(sanitizeDrafts(fresh)).toHaveLength(1);
+    expect((await open().listRecords()).some(r => r.title === 'Buku SQL')).toBe(true);
+    // Revoke on the web pool takes effect on the MCP pool immediately.
+    await web.transitionConfig(cfg => revokeToken(cfg, created.entry.id), fence, 'school');
+    expect((await call(handle, 'list_themes')).result.isError).toBe(true);
+    expect((await call(handle, 'propose_theme', { package: senja() })).result.isError).toBe(true);
+    expect(sanitizeDrafts(await open().getConfig())).toHaveLength(1); // draft survives revoke
+  } finally {
+    await Promise.allSettled(stores.map(store => store.pool?.end()));
+    await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config, schema_migrations').catch(() => {});
+    await conn.end().catch(() => {});
+  }
+}, 15000);
+
+test('backup export omits token hashes and restore invalidates tokens (Dot PR#36 P1)', async () => {
+  const { dir, store, token, entry, fence } = await fixture();
+  try {
+    const backup = await store.exportAll();
+    expect(JSON.stringify(backup)).not.toContain(hashToken(token));
+    expect(backup.config.mcpTokens).toBeUndefined();
+    // Old backup taken before revoke, with tokens smuggled back in:
+    const poisoned = structuredClone(backup);
+    poisoned.config.mcpTokens = (await store.getConfig()).mcpTokens;
+    await store.transitionConfig(cfg => revokeToken(cfg, entry.id), fence, 'school');
+    await store.importAll(poisoned, fence);
+    const config = await store.getConfig();
+    expect(config.mcpTokens).toEqual([]);
+    expect(authenticateToken(config, token)).toBeNull();
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('token cap: replacement after revoke authenticates, actives retained (Dot PR#36 P2)', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const made = [];
+    for (let i = 0; i < 9; i++) {
+      made.push(await store.transitionConfig(cfg => createToken(cfg, { label: `T${i}` }), fence, 'school'));
+    }
+    const full = await store.transitionConfig(cfg => createToken(cfg, { label: 'overflow' }), fence, 'school');
+    expect(full.ok).toBe(false); // 10 active already (fixture + 9)
+    await store.transitionConfig(cfg => revokeToken(cfg, made[0].entry.id), fence, 'school');
+    const replacement = await store.transitionConfig(cfg => createToken(cfg, { label: 'pengganti' }), fence, 'school');
+    expect(replacement.ok).toBe(true);
+    const config = await store.getConfig();
+    expect(authenticateToken(config, replacement.plaintext)?.label).toBe('pengganti');
+    expect(sanitizeTokens(config).filter(t => !t.revokedAt)).toHaveLength(10);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('token cap: 11th token after 10 revocations authenticates (Gemini PR#36 P2)', () => {
+  let cfg = { mcpTokens: [] };
+  for (let i = 0; i < 10; i++) {
+    const made = createToken(cfg, { label: `T${i}` });
+    expect(made.ok).toBe(true);
+    cfg = { mcpTokens: made.fields.mcpTokens };
+    cfg = { mcpTokens: revokeToken(cfg, made.entry.id).fields.mcpTokens };
+  }
+  expect(sanitizeTokens(cfg).filter(t => !t.revokedAt)).toHaveLength(0);
+  const eleventh = createToken(cfg, { label: 'kesebelas' });
+  expect(eleventh.ok).toBe(true);
+  cfg = { mcpTokens: eleventh.fields.mcpTokens };
+  expect(authenticateToken(cfg, eleventh.plaintext)?.label).toBe('kesebelas');
+  expect(sanitizeTokens(cfg).filter(t => !t.revokedAt)).toHaveLength(1);
+});
+
+test('identical proposal from two tokens yields separate own drafts (Dot PR#36 P2)', async () => {
+  const { dir, store, token, fence } = await fixture();
+  try {
+    const other = await store.transitionConfig(cfg => createToken(cfg, { label: 'Model lain' }), fence, 'school');
+    const first = payload(await call(createMcpHandler({ store, token }), 'propose_theme', { package: senja() }));
+    const second = payload(await call(createMcpHandler({ store, token: other.plaintext }), 'propose_theme', { package: senja() }));
+    expect(second.ok).toBe(true);
+    expect(second.duplicate).toBe(false);
+    expect(second.draftId).not.toBe(first.draftId);
+    expect(payload(await call(createMcpHandler({ store, token: other.plaintext }), 'list_themes')).ownDrafts).toHaveLength(1);
+    // Same token re-proposing still dedupes to its own draft.
+    const again = payload(await call(createMcpHandler({ store, token }), 'propose_theme', { package: senja() }));
+    expect(again.duplicate).toBe(true);
+    expect(again.draftId).toBe(first.draftId);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('bounded stdin lines: oversize discarded, next line intact (Mia PR#36 P3)', async () => {
+  const { boundedLines } = await import('../src/mcp/stdio-lines.js');
+  async function* chunks(parts) { for (const part of parts) yield Buffer.from(part); }
+  const collect = async parts => {
+    const frames = [];
+    for await (const frame of boundedLines(chunks(parts), 16)) frames.push(frame);
+    return frames;
+  };
+  // Oversize line split across chunks, then a valid line, CRLF, EOF partial.
+  expect(await collect(['{"big":"', 'x'.repeat(64), '"}\n', '{"ok":1}\r\n', '{"tail":2}']))
+    .toEqual([{ tooLarge: true }, { line: '{"ok":1}' }, { line: '{"tail":2}' }]);
+  // Exactly at cap passes; cap+1 in one chunk is discarded, stream resyncs.
+  expect(await collect([`${'a'.repeat(16)}\n${'b'.repeat(17)}\nc\n`]))
+    .toEqual([{ line: 'a'.repeat(16) }, { tooLarge: true }, { line: 'c' }]);
+  // Oversize at EOF without newline still reports once.
+  expect(await collect(['x'.repeat(100)])).toEqual([{ tooLarge: true }]);
+});

@@ -25,10 +25,13 @@ function mergeConfig(config, fields, expectedProfile) {
 }
 
 const fencesConfigWrites = fields => Object.hasOwn(fields, 'profile') || Object.hasOwn(fields, 'sessionEpoch');
-const backupConfig = ({ circulationRevision, sessionEpoch, ...config }) => config;
+// MCP pairing tokens are installation credentials, not portable backup
+// data: hashes never leave in an export, and a restore invalidates every
+// token instead of resurrecting revoked ones (Dot PR#36 P1).
+const backupConfig = ({ circulationRevision, sessionEpoch, mcpTokens, ...config }) => config;
 function restoredConfig(incoming, current) {
   // Restore data, not session state. In particular an old backup must never undo a logout.
-  const config = { ...backupConfig(incoming), circulationRevision: randomUUID() };
+  const config = { ...backupConfig(incoming), circulationRevision: randomUUID(), mcpTokens: [] };
   const epoch = incoming.appSecret === current.appSecret ? current.sessionEpoch : randomUUID();
   if (epoch !== undefined) config.sessionEpoch = epoch;
   return config;
@@ -59,7 +62,7 @@ export function validateBackup(d) {
   // Theme draft/revision state (slice 3) is re-validated + digest-checked
   // at render/apply time; backup validation only bounds its shape/size so
   // a hostile backup cannot bloat config. Invalid entries never render.
-  for (const key of ['themeDrafts', 'themeRevisions'])
+  for (const key of ['themeDrafts', 'themeRevisions', 'mcpTokens'])
     if (c[key] !== undefined && (!Array.isArray(c[key]) || c[key].length > 20)) throw new Error('invalid backup theme state');
   if (c.activeThemePackage !== undefined && c.activeThemePackage !== null
     && (typeof c.activeThemePackage !== 'object' || Array.isArray(c.activeThemePackage))) throw new Error('invalid backup theme state');
@@ -75,6 +78,9 @@ export function validateBackup(d) {
 export class FileStore {
   constructor(dir) { this.dir = dir; this.file = join(dir, 'db.json'); this.data = null; this.queue = Promise.resolve(); this.loading = null; this.generation = 0; }
   serialize(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
+  // FileStore is single-process only (Dot PR#36 R2 P1): no cross-process
+  // lock/refresh protocol. MCP stdio refuses this backend before opening
+  // it; MariaDB is the only concurrent (web + MCP) backend.
   async load() { if (this.data) return this.data;
     if (!this.loading) this.loading = (async () => { await mkdir(this.dir, { recursive: true });
       let raw = null;

@@ -28,3 +28,4 @@ Minor implementation details do not require an ADR. A decision does when it chan
 - [ADR-0012: Theme package schema, validator, and renderer decoupling (MCP slice 1)](0012-theme-package-mcp-slice1.md)
 - [ADR-0013: Theme preview renderer (MCP slice 2)](0013-theme-preview-renderer-mcp-slice2.md)
 - [ADR-0014: Theme draft store and admin approval (MCP slice 3)](0014-theme-draft-approval-mcp-slice3.md)
+- [ADR-0015: MCP stdio transport, propose-only (MCP slice 4)](0015-mcp-stdio-propose-only-slice4.md)
