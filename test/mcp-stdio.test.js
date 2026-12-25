@@ -318,3 +318,21 @@ test('identical proposal from two tokens yields separate own drafts (Dot PR#36 P
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('bounded stdin lines: oversize discarded, next line intact (Mia PR#36 P3)', async () => {
+  const { boundedLines } = await import('../src/mcp/stdio-lines.js');
+  async function* chunks(parts) { for (const part of parts) yield Buffer.from(part); }
+  const collect = async parts => {
+    const frames = [];
+    for await (const frame of boundedLines(chunks(parts), 16)) frames.push(frame);
+    return frames;
+  };
+  // Oversize line split across chunks, then a valid line, CRLF, EOF partial.
+  expect(await collect(['{"big":"', 'x'.repeat(64), '"}\n', '{"ok":1}\r\n', '{"tail":2}']))
+    .toEqual([{ tooLarge: true }, { line: '{"ok":1}' }, { line: '{"tail":2}' }]);
+  // Exactly at cap passes; cap+1 in one chunk is discarded, stream resyncs.
+  expect(await collect([`${'a'.repeat(16)}\n${'b'.repeat(17)}\nc\n`]))
+    .toEqual([{ line: 'a'.repeat(16) }, { tooLarge: true }, { line: 'c' }]);
+  // Oversize at EOF without newline still reports once.
+  expect(await collect(['x'.repeat(100)])).toEqual([{ tooLarge: true }]);
+});

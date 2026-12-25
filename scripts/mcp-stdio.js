@@ -10,9 +10,9 @@
 // opening any store (Dot PR#36 R2 P1).
 // The token is bound to that one installation and checked on every call;
 // stdout carries JSON-RPC only, diagnostics go to stderr.
-import { createInterface } from 'node:readline';
 import { makeStore } from '../src/store.js';
 import { createMcpHandler } from '../src/mcp/server.js';
+import { boundedLines, MAX_STDIO_LINE_BYTES } from '../src/mcp/stdio-lines.js';
 
 const token = process.env.PERPUSKU_MCP_TOKEN;
 if (!token) {
@@ -29,8 +29,12 @@ await store.ready().catch(error => {
   process.exit(1);
 });
 const handle = createMcpHandler({ store, token });
-const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-for await (const line of lines) {
+for await (const frame of boundedLines(process.stdin)) {
+  if (frame.tooLarge) {
+    process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `message too large (max ${MAX_STDIO_LINE_BYTES} bytes per line)` } })}\n`);
+    continue;
+  }
+  const { line } = frame;
   if (!line.trim()) continue;
   let message;
   try { message = JSON.parse(line); } catch {
