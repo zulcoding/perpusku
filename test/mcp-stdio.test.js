@@ -42,7 +42,7 @@ const call = (handle, name, args = {}, id = 1) =>
   handle({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
 const payload = response => JSON.parse(response.result.content[0].text);
 
-test('protocol handshake, tool list has no apply/patron tools', async () => {
+test('protocol handshake, tool list has no apply/delete/export tools', async () => {
   const { dir, store, token } = await fixture();
   try {
     const handle = createMcpHandler({ store, token });
@@ -51,8 +51,8 @@ test('protocol handshake, tool list has no apply/patron tools', async () => {
     expect(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
     const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const names = list.result.tools.map(t => t.name);
-    expect(names).toEqual(['get_design_context', 'list_themes', 'get_theme', 'validate_theme', 'preview_theme', 'search_catalog', 'get_record', 'library_stats', 'propose_theme']);
-    expect(names.some(n => /apply|rollback|delete|member|loan|catalog_write/.test(n))).toBe(false);
+    expect(names).toEqual(['get_design_context', 'list_themes', 'get_theme', 'validate_theme', 'preview_theme', 'search_catalog', 'get_record', 'library_stats', 'lookup_member', 'checkout', 'checkin', 'propose_theme']);
+    expect(names.some(n => /apply|rollback|delete|export|catalog_write|member_write/.test(n))).toBe(false);
     expect((await handle({ jsonrpc: '2.0', id: 3, method: 'nope' })).error.code).toBe(-32601);
   } finally {
     const { rm } = await import('node:fs/promises');
@@ -447,6 +447,65 @@ test('slice5 fix: WIB month boundary, stable sort tiebreak, raw ids absent', asy
     expect([page1.records[0].id, page2.records[0].id]).toEqual(expected);
     expect(JSON.stringify([page1, page2])).not.toContain(rawA);
     expect(JSON.stringify([page1, page2])).not.toContain(rawB);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('slice6 circulation write: scope, dry-run, idempotent checkout/checkin, desk lookup', async () => {
+  const { dir, store, token, fence } = await fixture();
+  try {
+    const book = await store.addRecord({ title: 'Laskar Pelangi', author: 'Andrea Hirata', copies: 2, kind: 'book' }, fence);
+    const { revision } = await store.circulationSnapshot();
+    await store.createMember({ code: 'AG-001', name: 'Dewi Lestari' }, revision);
+    // Theme token has no circulation access.
+    const themeHandle = createMcpHandler({ store, token });
+    expect((await call(themeHandle, 'lookup_member', { code: 'AG-001' })).result.isError).toBe(true);
+    expect((await call(themeHandle, 'checkout', { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'key-12345678' })).result.isError).toBe(true);
+    const circ = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Meja sirkulasi', scopes: ['catalog:read', 'circulation:write'] }), fence, 'school');
+    const handle = createMcpHandler({ store, token: circ.plaintext });
+    expect(payload(await call(handle, 'lookup_member', { code: 'ag-001' })))
+      .toEqual({ code: 'AG-001', name: 'Dewi Lestari', activeLoans: 0, overdueLoans: 0 });
+    // Dry-run validates, writes nothing, does not consume the key.
+    const dry = payload(await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'checkout-0001', dryRun: true }));
+    expect(dry).toMatchObject({ ok: true, dryRun: true, title: 'Laskar Pelangi', copyNumber: 1 });
+    expect((await store.circulationSnapshot()).loans).toHaveLength(0);
+    // Missing key rejected.
+    expect((await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${book.id}:1` })).result.isError).toBe(true);
+    const loan = payload(await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'checkout-0001' }));
+    expect(loan).toMatchObject({ ok: true, duplicate: false, memberCode: 'AG-001', title: 'Laskar Pelangi', copyNumber: 1, returnedAt: null });
+    expect(JSON.stringify(loan)).not.toContain('Dewi');
+    // Replay same key+payload: same loan, no second loan.
+    const replay = payload(await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'checkout-0001' }));
+    expect(replay).toMatchObject({ duplicate: true, loanId: loan.loanId });
+    expect((await store.circulationSnapshot()).loans).toHaveLength(1);
+    // Same key, different payload: 409 conflict.
+    const conflict = await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${book.id}:2`, idempotencyKey: 'checkout-0001' });
+    expect(conflict.result.isError).toBe(true);
+    expect(conflict.result.content[0].text).toContain('409');
+    // Busy copy with fresh key rejected; second copy via public id works.
+    expect((await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'checkout-0002' })).result.isError).toBe(true);
+    const search = payload(await call(handle, 'search_catalog', { query: 'pelangi' }));
+    const loan2 = payload(await call(handle, 'checkout', { memberCode: 'AG-001', recordId: search.records[0].id, idempotencyKey: 'checkout-0003' }));
+    expect(loan2).toMatchObject({ ok: true, copyNumber: 2 });
+    expect(payload(await call(handle, 'lookup_member', { code: 'AG-001' })).activeLoans).toBe(2);
+    // Checkin dry-run then real, replay duplicate, second fresh checkin errors.
+    expect(payload(await call(handle, 'checkin', { copyCode: `${book.id}:1`, dryRun: true })).dryRun).toBe(true);
+    const returned = payload(await call(handle, 'checkin', { copyCode: `${book.id}:1`, idempotencyKey: 'checkin-0001' }));
+    expect(returned.ok).toBe(true);
+    expect(returned.returnedAt).not.toBeNull();
+    const returnedReplay = payload(await call(handle, 'checkin', { copyCode: `${book.id}:1`, idempotencyKey: 'checkin-0001' }));
+    expect(returnedReplay).toMatchObject({ duplicate: true, loanId: loan.loanId });
+    expect((await call(handle, 'checkin', { copyCode: `${book.id}:1`, idempotencyKey: 'checkin-0002' })).result.isError).toBe(true);
+    // Unknown member/copy errors do not leak.
+    expect((await call(handle, 'checkout', { memberCode: 'XX-9', copyCode: `${book.id}:1`, idempotencyKey: 'checkout-0009' })).result.isError).toBe(true);
+    expect((await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: 'tidak-ada:1', idempotencyKey: 'checkout-0010' })).result.isError).toBe(true);
+    // Ledger never leaves in backup.
+    const backup = await store.exportAll();
+    expect(backup.config.mcpLedger).toBeUndefined();
+    expect(JSON.stringify(backup.config)).not.toContain('checkout-0001');
   } finally {
     const { rm } = await import('node:fs/promises');
     await rm(dir, { recursive: true, force: true });

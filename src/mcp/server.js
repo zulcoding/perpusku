@@ -3,6 +3,10 @@ import { THEME_SCHEMA, RENDERER_VERSION, validateThemePackage } from '../themes/
 import { renderThemePreview, PREVIEW_SURFACES } from '../themes/preview.js';
 import { proposeDraft, sanitizeDrafts, themeRevisionOf } from '../themes/drafts.js';
 import { authenticateToken, tokenActor } from './tokens.js';
+import {
+  deterministicLoanId, ledgerFields, ledgerLookup, loanProjection,
+  normalizeMemberCode, payloadDigest, resolveCopy,
+} from './circulation.js';
 import { isDemoRecord } from '../demo-record.js';
 import { publicIdFor } from '../catalog-ui.js';
 import { validDocumentUrl } from '../book-import.js';
@@ -82,6 +86,42 @@ const TOOLS = [
     name: 'library_stats', scope: 'reports:read',
     description: 'Aggregate counts only: titles, copies, availability, active/overdue loans, member count. No names or per-member data.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'lookup_member', scope: 'circulation:write',
+    description: 'Desk lookup by member card code: code, name, active/overdue loan counts only.',
+    inputSchema: { type: 'object', properties: { code: { type: 'string', maxLength: 64 } }, required: ['code'], additionalProperties: false },
+  },
+  {
+    name: 'checkout', scope: 'circulation:write',
+    description: 'Check out one copy to a member. copyCode is the scanned staff label (<recordId>:<copy>), or recordId (public id from search_catalog) + optional copyNumber. idempotencyKey required unless dryRun; replay with same key+payload returns the original loan.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        memberCode: { type: 'string', maxLength: 64 },
+        copyCode: { type: 'string', maxLength: 200 },
+        recordId: { type: 'string', maxLength: 64 },
+        copyNumber: { type: 'integer', minimum: 1 },
+        idempotencyKey: { type: 'string', minLength: 8, maxLength: 128 },
+        dryRun: { type: 'boolean' },
+      },
+      required: ['memberCode'], additionalProperties: false,
+    },
+  },
+  {
+    name: 'checkin', scope: 'circulation:write',
+    description: 'Return one active loan by scanned copyCode or recordId+copyNumber. idempotencyKey required unless dryRun.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        copyCode: { type: 'string', maxLength: 200 },
+        recordId: { type: 'string', maxLength: 64 },
+        copyNumber: { type: 'integer', minimum: 1 },
+        idempotencyKey: { type: 'string', minLength: 8, maxLength: 128 },
+        dryRun: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'propose_theme', scope: 'theme:propose',
@@ -236,6 +276,82 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
             || String(a.author ?? '').localeCompare(String(b.author ?? ''), 'id')
             || publicIdFor(cfg.appSecret || '', a.id).localeCompare(publicIdFor(cfg.appSecret || '', b.id)));
         return text({ total: matches.length, offset, limit, records: matches.slice(offset, offset + limit).map(project) });
+      }
+      case 'lookup_member': {
+        const snapshot = await store.circulationSnapshot();
+        const member = snapshot.members.find(m => m.code === normalizeMemberCode(args.code));
+        if (!member) return toolError('member not found');
+        const active = snapshot.loans.filter(l => l.memberId === member.id && l.returnedAt === null);
+        return text({
+          code: member.code, name: member.name,
+          activeLoans: active.length,
+          overdueLoans: active.filter(l => Date.parse(l.dueAt) < now().getTime()).length,
+        });
+      }
+      case 'checkout':
+      case 'checkin': {
+        const dryRun = args.dryRun === true;
+        const key = typeof args.idempotencyKey === 'string' ? args.idempotencyKey : '';
+        if (!dryRun && (key.length < 8 || key.length > 128)) {
+          return toolError('idempotencyKey (8-128 chars) is required for circulation writes');
+        }
+        const payload = name === 'checkout'
+          ? { tool: name, memberCode: normalizeMemberCode(args.memberCode), copyCode: args.copyCode ?? null, recordId: args.recordId ?? null, copyNumber: args.copyNumber ?? null }
+          : { tool: name, copyCode: args.copyCode ?? null, recordId: args.recordId ?? null, copyNumber: args.copyNumber ?? null };
+        const digest = payloadDigest(payload);
+        if (!dryRun) {
+          const prior = ledgerLookup(cfg, actor, key, digest);
+          if (prior?.conflict) return toolError('409 idempotency key already used with a different payload');
+          if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
+        }
+        const snapshot = await store.circulationSnapshot();
+        const resolved = resolveCopy(snapshot, cfg, args);
+        if (!resolved) return toolError('copy not found');
+        const { record, copyNumber } = resolved;
+        let result;
+        if (name === 'checkout') {
+          const member = snapshot.members.find(m => m.code === payload.memberCode);
+          if (!member) return toolError('member not found');
+          if (copyNumber === null) return toolError('no copy available');
+          const busy = snapshot.loans.some(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
+          if (busy) return toolError('copy is on loan');
+          if (dryRun) {
+            return text({ ok: true, dryRun: true, memberCode: member.code, title: record.title, copyNumber, dueAt: new Date(now().getTime() + 14 * 86_400_000).toISOString() });
+          }
+          const loanId = deterministicLoanId(actor, key, digest);
+          try {
+            const loan = await store.checkout({
+              loanId, memberId: member.id, recordId: record.id, copyNumber,
+              copyVersion: snapshot.loans.filter(l => l.recordId === record.id && l.copyNumber === copyNumber).length,
+            }, snapshot.revision);
+            result = loanProjection(loan, snapshot);
+          } catch (error) {
+            // Replay/concurrent duplicate: deterministic loanId already
+            // exists, return that loan instead of creating a second one.
+            const fresh = await store.circulationSnapshot();
+            const existing = fresh.loans.find(l => l.id === loanId);
+            if (!existing) return toolError(error.message);
+            result = loanProjection(existing, fresh);
+            await store.transitionConfig(current => ({ fields: ledgerFields(current, actor, key, digest, result, now().toISOString()) })).catch(() => {});
+            return text({ ok: true, duplicate: true, ...result });
+          }
+        } else {
+          if (copyNumber === null) return toolError('copyNumber is required for checkin when no copy is available to infer');
+          const loan = snapshot.loans.find(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
+          if (!loan) return toolError('no active loan for this copy');
+          if (dryRun) return text({ ok: true, dryRun: true, ...loanProjection(loan, snapshot) });
+          try {
+            const returned = await store.checkin(loan.id, snapshot.revision);
+            result = loanProjection(returned, snapshot);
+          } catch (error) {
+            const freshCfg = await store.getConfig();
+            const prior = ledgerLookup(freshCfg, actor, key, digest);
+            if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
+            return toolError(error.message);
+          }
+        }
+        await store.transitionConfig(current => ({ fields: ledgerFields(current, actor, key, digest, result, now().toISOString()) })).catch(() => {});
+        return text({ ok: true, duplicate: false, ...result });
       }
       case 'propose_theme': {
         // Transition re-validates against current config under the store

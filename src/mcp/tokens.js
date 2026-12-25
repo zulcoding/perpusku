@@ -8,7 +8,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 // for theme redesign: theme:read + theme:propose. There is no apply scope
 // at any level — approval stays a dashboard admin action (ADR-0014).
 
-export const MCP_SCOPES = Object.freeze(['theme:read', 'theme:propose', 'catalog:read', 'reports:read']);
+export const MCP_SCOPES = Object.freeze(['theme:read', 'theme:propose', 'catalog:read', 'reports:read', 'circulation:write']);
 // Default pairing stays theme-only; catalog/reports are opt-in per token
 // (design v2.3: least privilege, no broad read scope).
 export const DEFAULT_MCP_SCOPES = Object.freeze(['theme:read', 'theme:propose']);

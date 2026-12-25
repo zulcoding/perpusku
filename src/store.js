@@ -28,10 +28,10 @@ const fencesConfigWrites = fields => Object.hasOwn(fields, 'profile') || Object.
 // MCP pairing tokens are installation credentials, not portable backup
 // data: hashes never leave in an export, and a restore invalidates every
 // token instead of resurrecting revoked ones (Dot PR#36 P1).
-const backupConfig = ({ circulationRevision, sessionEpoch, mcpTokens, ...config }) => config;
+const backupConfig = ({ circulationRevision, sessionEpoch, mcpTokens, mcpLedger, ...config }) => config;
 function restoredConfig(incoming, current) {
   // Restore data, not session state. In particular an old backup must never undo a logout.
-  const config = { ...backupConfig(incoming), circulationRevision: randomUUID(), mcpTokens: [] };
+  const config = { ...backupConfig(incoming), circulationRevision: randomUUID(), mcpTokens: [], mcpLedger: [] };
   const epoch = incoming.appSecret === current.appSecret ? current.sessionEpoch : randomUUID();
   if (epoch !== undefined) config.sessionEpoch = epoch;
   return config;
@@ -62,7 +62,7 @@ export function validateBackup(d) {
   // Theme draft/revision state (slice 3) is re-validated + digest-checked
   // at render/apply time; backup validation only bounds its shape/size so
   // a hostile backup cannot bloat config. Invalid entries never render.
-  for (const key of ['themeDrafts', 'themeRevisions', 'mcpTokens'])
+  for (const key of ['themeDrafts', 'themeRevisions', 'mcpTokens', 'mcpLedger'])
     if (c[key] !== undefined && (!Array.isArray(c[key]) || c[key].length > 20)) throw new Error('invalid backup theme state');
   if (c.activeThemePackage !== undefined && c.activeThemePackage !== null
     && (typeof c.activeThemePackage !== 'object' || Array.isArray(c.activeThemePackage))) throw new Error('invalid backup theme state');
