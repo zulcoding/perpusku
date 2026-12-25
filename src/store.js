@@ -59,7 +59,7 @@ export function validateBackup(d) {
   // Theme draft/revision state (slice 3) is re-validated + digest-checked
   // at render/apply time; backup validation only bounds its shape/size so
   // a hostile backup cannot bloat config. Invalid entries never render.
-  for (const key of ['themeDrafts', 'themeRevisions'])
+  for (const key of ['themeDrafts', 'themeRevisions', 'mcpTokens'])
     if (c[key] !== undefined && (!Array.isArray(c[key]) || c[key].length > 20)) throw new Error('invalid backup theme state');
   if (c.activeThemePackage !== undefined && c.activeThemePackage !== null
     && (typeof c.activeThemePackage !== 'object' || Array.isArray(c.activeThemePackage))) throw new Error('invalid backup theme state');

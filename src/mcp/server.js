@@ -1,0 +1,219 @@
+import { THEMES, themeForConfig } from '../themes/index.js';
+import { THEME_SCHEMA, RENDERER_VERSION, validateThemePackage } from '../themes/package.js';
+import { renderThemePreview, PREVIEW_SURFACES } from '../themes/preview.js';
+import { proposeDraft, sanitizeDrafts, themeRevisionOf } from '../themes/drafts.js';
+import { authenticateToken, tokenActor } from './tokens.js';
+
+// MCP slice 4: stdio transport, theme tools only, propose-only. The model
+// can read design context, validate, preview (fixture data), and propose
+// an immutable draft; it can never apply, roll back, delete, or read
+// patron/member data — those tools do not exist here. Every call
+// re-authenticates the pairing token against current config, so expiry
+// and revocation take effect immediately. Draft visibility is own-token
+// only: list/get never expose another actor's drafts.
+
+export const MCP_PROTOCOL_VERSION = '2025-03-26';
+
+export const DESIGN_GUIDELINES = [
+  `Theme packages use schema ${THEME_SCHEMA} (renderer ${RENDERER_VERSION}).`,
+  'Declarative only: no css/html/js/url fields anywhere; unknown keys are rejected.',
+  'Tokens light+dark are required, hex colors only; text contrast >= 4.5, brand indicator >= 3, both modes.',
+  'Blocks: nav (fixed chrome, not orderable), hero, stats, featured, visit. order is canonical presence+sequence, hero first, stats+featured required.',
+  'Propose with propose_theme; an admin previews side-by-side and approves in Pengaturan. You cannot apply a theme.',
+  'Start from a built-in package via get_theme, change tokens/blocks, validate_theme, preview_theme, then propose_theme.',
+].join('\n');
+
+const TOOLS = [
+  {
+    name: 'get_design_context', scope: 'theme:read',
+    description: 'Design constraints, built-in themes, and the active theme/revision for this installation.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'list_themes', scope: 'theme:read',
+    description: 'Built-in themes plus drafts proposed by this token.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_theme', scope: 'theme:read',
+    description: 'Full package of a built-in theme id or one of this token\'s draft ids.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', maxLength: 64 } }, required: ['id'], additionalProperties: false },
+  },
+  {
+    name: 'validate_theme', scope: 'theme:read',
+    description: 'Validate a theme package; returns machine-readable errors and the contrast report. Stores nothing.',
+    inputSchema: { type: 'object', properties: { package: { type: 'object' } }, required: ['package'], additionalProperties: false },
+  },
+  {
+    name: 'preview_theme', scope: 'theme:read',
+    description: 'Render one fixture surface (landing/katalog/login, light/dark) for a valid package. Fixture data only, nothing applied.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        package: { type: 'object' },
+        surface: { type: 'string', enum: PREVIEW_SURFACES },
+        mode: { type: 'string', enum: ['light', 'dark'] },
+      },
+      required: ['package'], additionalProperties: false,
+    },
+  },
+  {
+    name: 'propose_theme', scope: 'theme:propose',
+    description: 'Propose a validated package as an immutable draft for admin approval. Never applies the theme.',
+    inputSchema: { type: 'object', properties: { package: { type: 'object' } }, required: ['package'], additionalProperties: false },
+  },
+];
+
+const text = value => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] });
+const toolError = message => ({ ...text(message), isError: true });
+const builtinSummary = theme => ({ id: theme.id, name: theme.name, description: theme.description, layout: theme.layout, builtin: true });
+
+export function createMcpHandler({ store, token, now = () => new Date() }) {
+  async function authenticate() {
+    const cfg = await store.getConfig();
+    if (!cfg.installed) return { cfg, entry: null };
+    return { cfg, entry: authenticateToken(cfg, token, { now: now() }) };
+  }
+
+  async function touchLastUsed(entry) {
+    const at = now();
+    if (entry.lastUsedAt && at.getTime() - Date.parse(entry.lastUsedAt) < 3_600_000) return;
+    // Best-effort audit stamp, throttled to hourly; never blocks the call.
+    await store.transitionConfig(cfg => {
+      const tokens = Array.isArray(cfg.mcpTokens) ? cfg.mcpTokens : [];
+      if (!tokens.some(t => t?.id === entry.id && !t.revokedAt)) return {};
+      return { fields: { mcpTokens: tokens.map(t => (t?.id === entry.id ? { ...t, lastUsedAt: at.toISOString() } : t)) } };
+    }).catch(() => {});
+  }
+
+  async function callTool(name, args) {
+    const tool = TOOLS.find(t => t.name === name);
+    if (!tool) return toolError(`unknown tool: ${name}`);
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return toolError('arguments must be an object');
+    const { cfg, entry } = await authenticate();
+    if (!entry) return toolError('unauthorized: pairing token missing, expired, or revoked');
+    if (!entry.scopes.includes(tool.scope)) return toolError(`forbidden: token lacks scope ${tool.scope}`);
+    await touchLastUsed(entry);
+    const actor = tokenActor(entry);
+    const ownDrafts = () => sanitizeDrafts(cfg).filter(d => d.by === actor);
+
+    switch (name) {
+      case 'get_design_context': {
+        const active = themeForConfig(cfg);
+        return text({
+          schema: THEME_SCHEMA, rendererVersion: RENDERER_VERSION,
+          guidelines: DESIGN_GUIDELINES,
+          activeTheme: { id: active.id, name: active.name, revision: themeRevisionOf(cfg) },
+          builtins: THEMES.map(builtinSummary),
+          library: { name: cfg.libraryName, profile: cfg.profile },
+          scopes: entry.scopes,
+        });
+      }
+      case 'list_themes':
+        return text({
+          builtins: THEMES.map(builtinSummary),
+          ownDrafts: ownDrafts().map(d => ({ draftId: d.id, id: d.package.id, name: d.package.name, digest: d.digest, proposedAt: d.at })),
+        });
+      case 'get_theme': {
+        const builtin = THEMES.find(t => t.id === args.id);
+        if (builtin) return text(builtin.package);
+        const draft = ownDrafts().find(d => d.id === args.id || d.package.id === args.id);
+        if (draft) return text(draft.package);
+        return toolError('theme not found (built-in id or own draft id only)');
+      }
+      case 'validate_theme': {
+        const result = validateThemePackage(args.package);
+        return text({ ok: result.ok, errors: result.errors, contrast: result.contrast });
+      }
+      case 'preview_theme': {
+        const render = renderThemePreview(args.package, {
+          surface: args.surface ?? 'landing', mode: args.mode ?? 'light',
+        });
+        if (!render.ok) return toolError(JSON.stringify({ ok: false, errors: render.errors }));
+        return text({ ok: true, surface: render.surface, mode: render.mode, themeId: render.themeId, bytes: render.bytes, html: render.html });
+      }
+      case 'propose_theme': {
+        // Transition re-validates against current config under the store
+        // lock; concurrent proposes/approvals cannot lose drafts.
+        const result = await store.transitionConfig(
+          current => {
+            const auth = authenticateToken(current, token, { now: now() });
+            if (!auth || !auth.scopes.includes('theme:propose')) return { ok: false, code: 'UNAUTHORIZED' };
+            return proposeDraft(current, args.package, { by: actor });
+          },
+        );
+        if (result.code === 'UNAUTHORIZED') return toolError('unauthorized: pairing token missing, expired, or revoked');
+        if (!result.ok) return toolError(JSON.stringify({ ok: false, errors: result.errors }));
+        return text({
+          ok: true, draftId: result.draft.id, digest: result.draft.digest,
+          duplicate: !!result.duplicate,
+          note: 'Draft stored. An admin must preview and approve it in Pengaturan; the theme is not applied.',
+        });
+      }
+      default:
+        return toolError(`unknown tool: ${name}`);
+    }
+  }
+
+  // One JSON-RPC message in, one response (or null for notifications) out.
+  return async function handleMessage(message) {
+    if (!message || typeof message !== 'object' || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+      return { jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'invalid request' } };
+    }
+    const { id, method, params } = message;
+    const reply = result => (id === undefined ? null : { jsonrpc: '2.0', id, result });
+    const fail = (code, text_) => (id === undefined ? null : { jsonrpc: '2.0', id, error: { code, message: text_ } });
+    try {
+      switch (method) {
+        case 'initialize':
+          return reply({
+            protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : MCP_PROTOCOL_VERSION,
+            capabilities: { tools: {}, resources: {}, prompts: {} },
+            serverInfo: { name: 'perpusku-theme', version: '1.0.0' },
+            instructions: 'Theme redesign only, propose-only. Admin approval in Pengaturan applies themes.',
+          });
+        case 'notifications/initialized':
+        case 'notifications/cancelled':
+          return null;
+        case 'ping':
+          return reply({});
+        case 'tools/list':
+          return reply({ tools: TOOLS.map(({ scope, ...tool }) => tool) });
+        case 'tools/call':
+          return reply(await callTool(params?.name, params?.arguments ?? {}));
+        case 'resources/list':
+          return reply({ resources: [{ uri: 'perpusku://design-guidelines', name: 'Design guidelines', mimeType: 'text/plain' }] });
+        case 'resources/read': {
+          if (params?.uri !== 'perpusku://design-guidelines') return fail(-32602, 'unknown resource');
+          const { entry } = await authenticate();
+          if (!entry) return fail(-32001, 'unauthorized');
+          return reply({ contents: [{ uri: params.uri, mimeType: 'text/plain', text: DESIGN_GUIDELINES }] });
+        }
+        case 'prompts/list':
+          return reply({
+            prompts: [{
+              name: 'redesign_landing', description: 'Redesign the library landing theme and propose it for admin approval.',
+              arguments: [{ name: 'direction', description: 'Visual direction, e.g. warm editorial for a school library', required: false }],
+            }],
+          });
+        case 'prompts/get': {
+          if (params?.name !== 'redesign_landing') return fail(-32602, 'unknown prompt');
+          const direction = typeof params?.arguments?.direction === 'string' ? params.arguments.direction.slice(0, 500) : '';
+          return reply({
+            messages: [{
+              role: 'user',
+              content: {
+                type: 'text',
+                text: `Redesign this library's theme${direction ? ` (${direction})` : ''}. Call get_design_context, start from a built-in via get_theme, iterate with validate_theme and preview_theme until contrast passes, then propose_theme. An admin approves in Pengaturan; do not claim the theme is applied.`,
+              },
+            }],
+          });
+        }
+        default:
+          return fail(-32601, `method not found: ${method}`);
+      }
+    } catch (error) {
+      return fail(-32603, `internal error: ${error.message}`);
+    }
+  };
+}
