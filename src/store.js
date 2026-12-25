@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rename, open, stat, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID, scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { CirculationError, checkoutCopy, isActive, registerMember, returnLoan, validateCirculation } from './circulation.js';
@@ -76,46 +76,12 @@ export function validateBackup(d) {
 }
 
 export class FileStore {
-  constructor(dir) { this.dir = dir; this.file = join(dir, 'db.json'); this.data = null; this.queue = Promise.resolve(); this.loading = null; this.generation = 0; this.signature = null; }
+  constructor(dir) { this.dir = dir; this.file = join(dir, 'db.json'); this.data = null; this.queue = Promise.resolve(); this.loading = null; this.generation = 0; }
   serialize(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
-  // Cross-process coordination (Dot PR#36 P1): the web app and the MCP
-  // stdio process share one DATA_DIR. Every writer takes an exclusive
-  // lockfile and reloads db.json inside it, so neither process can clone
-  // a stale snapshot over the other's revoke/catalog/circulation writes.
-  // Readers refresh when the file signature changes. A lock older than
-  // 15s is treated as crashed-owner debris and broken.
-  async withLock(fn) {
-    await mkdir(this.dir, { recursive: true });
-    const lockFile = `${this.file}.lock`;
-    const owner = `${process.pid}:${randomUUID()}`;
-    const deadline = Date.now() + 10_000;
-    for (;;) {
-      try {
-        const handle = await open(lockFile, 'wx');
-        await handle.writeFile(owner); await handle.close();
-        break;
-      } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-        const info = await stat(lockFile).catch(() => null);
-        if (info && Date.now() - info.mtimeMs > 15_000) { await unlink(lockFile).catch(() => {}); continue; }
-        if (Date.now() > deadline) throw new Error('db.json is locked by another process; retry shortly');
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
-    }
-    try { return await fn(); } finally {
-      const current = await readFile(lockFile, 'utf8').catch(() => null);
-      if (current === owner) await unlink(lockFile).catch(() => {});
-    }
-  }
-  async fileSignature() {
-    const info = await stat(this.file).catch(() => null);
-    return info ? `${info.mtimeMs}:${info.size}` : null;
-  }
-  async load(force = false) {
-    if (this.data && !force) {
-      if ((await this.fileSignature()) === this.signature) return this.data;
-      force = true;
-    }
+  // FileStore is single-process only (Dot PR#36 R2 P1): no cross-process
+  // lock/refresh protocol. MCP stdio refuses this backend before opening
+  // it; MariaDB is the only concurrent (web + MCP) backend.
+  async load() { if (this.data) return this.data;
     if (!this.loading) this.loading = (async () => { await mkdir(this.dir, { recursive: true });
       let raw = null;
       try { raw = await readFile(this.file, 'utf8'); }
@@ -130,17 +96,17 @@ export class FileStore {
       }
       const empty = data && JSON.stringify(data.config) === '{}' && ['admins', 'records'].every(k => Array.isArray(data[k]) && data[k].length === 0) && ['members', 'loans'].every(k => data[k] === undefined || (Array.isArray(data[k]) && data[k].length === 0));
       if (!empty) validateBackup(data);
-      this.data = { members: [], loans: [], ...data }; this.signature = await this.fileSignature(); return this.data; })().finally(() => { this.loading = null; });
+      this.data = { members: [], loans: [], ...data }; return this.data; })().finally(() => { this.loading = null; });
     return this.loading; }
   async ready() { await this.load(); }
-  async persist(data) { const tmp = `${this.file}.${randomUUID()}.tmp`; await writeFile(tmp, JSON.stringify(data, null, 2)); await rename(tmp, this.file); this.signature = await this.fileSignature(); }
-  async mutate(fn, fence, invalidate = false) { return this.serialize(() => this.withLock(async () => {
-    const cur = await this.load(true);
+  async persist(data) { const tmp = `${this.file}.${randomUUID()}.tmp`; await writeFile(tmp, JSON.stringify(data, null, 2)); await rename(tmp, this.file); }
+  async mutate(fn, fence, invalidate = false) { return this.serialize(async () => {
+    const cur = await this.load();
     checkWriteFence(fence, this.generation, cur.config);
     const next = structuredClone(cur);
     const out = fn(next); await this.persist(next); this.data = next;
     if (invalidate) this.generation++;
-    return out; })); }
+    return out; }); }
   async getConfigSnapshot() { await this.load(); return { config: structuredClone(this.data.config), gen: this.generation }; }
   async getConfig() { return (await this.getConfigSnapshot()).config; }
   async updateConfigFields(fields, fence, expectedProfile) {
@@ -194,13 +160,13 @@ export class FileStore {
   }, fence); }
   async exportAll() { const data = structuredClone(await this.load()); return { ...data, config: backupConfig(data.config) }; }
   async importAll(d, fence) { validateBackup(d); const next = structuredClone({ members: [], loans: [], ...d });
-    await this.serialize(() => this.withLock(async () => {
-      const { config } = await this.load(true);
+    await this.serialize(async () => {
+      const { config } = await this.load();
       checkWriteFence(fence, this.generation, config);
       checkProfile(config, next.config.profile);
       next.config = restoredConfig(next.config, config);
       await this.persist(next); this.data = next; this.generation++;
-    }));
+    });
   }
 }
 

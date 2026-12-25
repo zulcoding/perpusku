@@ -12,7 +12,7 @@ on the design: pairing, revocation, and installation binding must ship
 with the first transport, before any model client connects — not in a
 later hardening slice. Hostinger constraints (no WebSockets/workers/custom
 ports) keep HTTP MCP for slice 8; stdio runs beside the installation data
-(`DATA_DIR` FileStore or `DATABASE_URL` MariaDB via the same `makeStore`).
+(`DATABASE_URL` MariaDB via `makeStore`; FileStore refused, see R2).
 
 ## Decision
 
@@ -66,12 +66,7 @@ ports) keep HTTP MCP for slice 8; stdio runs beside the installation data
 
 ## Amendment (Dot R1, same slice)
 
-- FileStore is cross-process safe: every writer (web app and MCP stdio
-  alike) takes an exclusive `db.json.lock` lockfile and reloads inside
-  it; readers refresh on file-signature change. A lock older than 15s is
-  broken as crashed-owner debris; contended writers retry up to 10s.
-  Without this, a second process cloned stale state over revocations and
-  circulation writes.
+- ~~FileStore cross-process lockfile~~ superseded by R2 below.
 - Token hashes are installation credentials: omitted from backup exports,
   and any restore invalidates all MCP tokens (`mcpTokens: []`) instead of
   resurrecting revoked ones or importing another installation's tokens.
@@ -79,3 +74,18 @@ ports) keep HTTP MCP for slice 8; stdio runs beside the installation data
   revoked/expired tail, so replacements after revoke are never crowded
   out. MCP proposal dedupe is actor-scoped: identical packages from two
   tokens yield separate own drafts; admin paste-JSON dedupe stays global.
+
+## Amendment R2 (Dot R2 84 P1, same slice)
+
+- The R1 FileStore lockfile/signature protocol was not cross-process
+  safe: stale-lock unlink could steal a live writer's lock, and a
+  read/rename interleave could stamp old data with the new file
+  signature, resurrecting revoked tokens. Rather than DIY locking,
+  MCP stdio now refuses FileStore before opening any store:
+  `scripts/mcp-stdio.js` exits unless `DATABASE_URL` (MariaDB) is set.
+  MariaDB is the only concurrent web+MCP backend (config rows
+  `FOR UPDATE` in `transitionConfig`); FileStore stays single-process
+  web-only, reverted to pre-slice semantics. Pengaturan token panel
+  states the MariaDB requirement. Regression: stdio subprocess refusal
+  (db.json byte-identical, no lock debris) + MariaDB two-pool
+  propose/revoke/unrelated-preservation test in CI.
