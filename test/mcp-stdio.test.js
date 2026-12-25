@@ -51,7 +51,7 @@ test('protocol handshake, tool list has no apply/delete/export tools', async () 
     expect(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
     const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const names = list.result.tools.map(t => t.name);
-    expect(names).toEqual(['get_design_context', 'list_themes', 'get_theme', 'validate_theme', 'preview_theme', 'search_catalog', 'get_record', 'library_stats', 'lookup_member', 'checkout', 'checkin', 'propose_theme']);
+    expect(names).toEqual(['get_design_context', 'list_themes', 'get_theme', 'validate_theme', 'preview_theme', 'search_catalog', 'get_record', 'library_stats', 'lookup_member', 'checkout', 'lookup_copy', 'checkin', 'propose_theme']);
     expect(names.some(n => /apply|rollback|delete|export|catalog_write|member_write/.test(n))).toBe(false);
     expect((await handle({ jsonrpc: '2.0', id: 3, method: 'nope' })).error.code).toBe(-32601);
   } finally {
@@ -467,7 +467,7 @@ test('slice6 circulation write: scope, dry-run, idempotent checkout/checkin, des
       cfg => createToken(cfg, { label: 'Meja sirkulasi', scopes: ['catalog:read', 'circulation:write'] }), fence, 'school');
     const handle = createMcpHandler({ store, token: circ.plaintext });
     expect(payload(await call(handle, 'lookup_member', { code: 'ag-001' })))
-      .toEqual({ code: 'AG-001', name: 'Dewi Lestari', activeLoans: 0, overdueLoans: 0 });
+      .toEqual({ code: 'AG-001', name: 'Dewi Lestari', activeLoans: 0, overdueLoans: 0, loans: [] });
     // Dry-run validates, writes nothing, does not consume the key.
     const dry = payload(await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'checkout-0001', dryRun: true }));
     expect(dry).toMatchObject({ ok: true, dryRun: true, title: 'Laskar Pelangi', copyNumber: 1 });
@@ -491,14 +491,18 @@ test('slice6 circulation write: scope, dry-run, idempotent checkout/checkin, des
     const loan2 = payload(await call(handle, 'checkout', { memberCode: 'AG-001', recordId: search.records[0].id, idempotencyKey: 'checkout-0003' }));
     expect(loan2).toMatchObject({ ok: true, copyNumber: 2 });
     expect(payload(await call(handle, 'lookup_member', { code: 'AG-001' })).activeLoans).toBe(2);
-    // Checkin dry-run then real, replay duplicate, second fresh checkin errors.
-    expect(payload(await call(handle, 'checkin', { copyCode: `${book.id}:1`, dryRun: true })).dryRun).toBe(true);
-    const returned = payload(await call(handle, 'checkin', { copyCode: `${book.id}:1`, idempotencyKey: 'checkin-0001' }));
+    // Checkin is bound to loanId (via lookup_copy scan), dry-run then real,
+    // replay duplicate, second fresh checkin errors already-returned.
+    const desk = payload(await call(handle, 'lookup_copy', { copyCode: `${book.id}:1` }));
+    expect(desk).toMatchObject({ title: 'Laskar Pelangi', copyNumber: 1, available: false, loan: { loanId: loan.loanId, memberCode: 'AG-001' } });
+    expect(payload(await call(handle, 'checkin', { loanId: loan.loanId, dryRun: true })).dryRun).toBe(true);
+    const returned = payload(await call(handle, 'checkin', { loanId: loan.loanId, idempotencyKey: 'checkin-0001' }));
     expect(returned.ok).toBe(true);
     expect(returned.returnedAt).not.toBeNull();
-    const returnedReplay = payload(await call(handle, 'checkin', { copyCode: `${book.id}:1`, idempotencyKey: 'checkin-0001' }));
+    const returnedReplay = payload(await call(handle, 'checkin', { loanId: loan.loanId, idempotencyKey: 'checkin-0001' }));
     expect(returnedReplay).toMatchObject({ duplicate: true, loanId: loan.loanId });
-    expect((await call(handle, 'checkin', { copyCode: `${book.id}:1`, idempotencyKey: 'checkin-0002' })).result.isError).toBe(true);
+    expect((await call(handle, 'checkin', { loanId: loan.loanId, idempotencyKey: 'checkin-0002' })).result.isError).toBe(true);
+    expect(payload(await call(handle, 'lookup_copy', { copyCode: `${book.id}:1` })).available).toBe(true);
     // Unknown member/copy errors do not leak.
     expect((await call(handle, 'checkout', { memberCode: 'XX-9', copyCode: `${book.id}:1`, idempotencyKey: 'checkout-0009' })).result.isError).toBe(true);
     expect((await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: 'tidak-ada:1', idempotencyKey: 'checkout-0010' })).result.isError).toBe(true);
@@ -544,9 +548,11 @@ test('slice6 Dot fixes: selector conflict, checkin inference, atomic receipt rep
     const firstLoan = (await store.circulationSnapshot()).loans[0];
     // Receipt recorded atomically with the loan.
     expect((await store.getConfig()).mcpLedger).toHaveLength(1);
-    // Checkin by recordId only: uniquely active copy inferred.
+    // lookup_copy by recordId only: uniquely active copy inferred.
     const searchA = payload(await call(handle, 'search_catalog', { query: 'Buku A' }));
-    const returned = payload(await call(handle, 'checkin', { recordId: searchA.records[0].id, idempotencyKey: 'return-0001' }));
+    const deskA = payload(await call(handle, 'lookup_copy', { recordId: searchA.records[0].id }));
+    expect(deskA.loan.loanId).toBe(firstLoan.id);
+    const returned = payload(await call(handle, 'checkin', { loanId: firstLoan.id, idempotencyKey: 'return-0001' }));
     expect(returned).toMatchObject({ ok: true, loanId: firstLoan.id, copyNumber: firstLoan.copyNumber });
     // Re-checkout same copy to same member, then replay old checkin key:
     // returns the original receipt, never touches the new active loan.
@@ -554,13 +560,13 @@ test('slice6 Dot fixes: selector conflict, checkin inference, atomic receipt rep
       memberCode: 'AG-001', copyCode: `${bookA.id}:${firstLoan.copyNumber}`, idempotencyKey: 'checkout-again1',
     }));
     expect(again.ok).toBe(true);
-    const replay = payload(await call(handle, 'checkin', { recordId: searchA.records[0].id, idempotencyKey: 'return-0001' }));
+    const replay = payload(await call(handle, 'checkin', { loanId: firstLoan.id, idempotencyKey: 'return-0001' }));
     expect(replay).toMatchObject({ duplicate: true, loanId: firstLoan.id });
     const loans = (await store.circulationSnapshot()).loans;
     expect(loans.find(l => l.id === again.loanId).returnedAt).toBeNull();
-    // Two active copies: recordId-only checkin is ambiguous, no write.
+    // Two active copies: recordId-only lookup_copy is ambiguous, no write.
     await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${bookA.id}:${firstLoan.copyNumber === 1 ? 2 : 1}`, idempotencyKey: 'checkout-again2' });
-    const ambiguous = await call(handle, 'checkin', { recordId: searchA.records[0].id, idempotencyKey: 'return-0002' });
+    const ambiguous = await call(handle, 'lookup_copy', { recordId: searchA.records[0].id });
     expect(ambiguous.result.isError).toBe(true);
     expect(ambiguous.result.content[0].text).toContain('several copies');
     expect((await store.circulationSnapshot()).loans.filter(l => l.returnedAt === null)).toHaveLength(2);
@@ -595,6 +601,46 @@ test('slice6 ledger eviction retains checkin receipts longest (Mia P2-2)', async
     expect(ledger).toHaveLength(1000);
     expect(ledger.some(e => e.kind === 'checkin' && e.result.loanId === 'old-return')).toBe(true);
     expect(ledger.some(e => e.id === hex(100))).toBe(false);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('slice6 checkin replay after ledger eviction cannot return re-loaned copy (Dot R2 P1)', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const book = await store.addRecord({ title: 'Buku Replay', author: 'X', copies: 1, kind: 'book' }, fence);
+    const { revision } = await store.circulationSnapshot();
+    await store.createMember({ code: 'AG-001', name: 'Dewi' }, revision);
+    await store.createMember({ code: 'AG-002', name: 'Budi' }, (await store.circulationSnapshot()).revision);
+    const circ = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Meja', scopes: ['circulation:write'] }), fence, 'school');
+    const handle = createMcpHandler({ store, token: circ.plaintext });
+    const loan1 = payload(await call(handle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'replay-out-01',
+    }));
+    const back = payload(await call(handle, 'checkin', { loanId: loan1.loanId, idempotencyKey: 'replay-in-001' }));
+    expect(back.ok).toBe(true);
+    // Evict the receipt: 1000 intervening checkin receipts replace ledger.
+    const hex = n => n.toString(16).padStart(64, '0');
+    await store.transitionConfig(() => ({
+      fields: {
+        mcpLedger: Array.from({ length: 1000 }, (_, i) => ({
+          id: hex(5000 + i), digest: hex(9000 + i), kind: 'checkin', result: {}, at: '2026-01-01T00:00:00.000Z',
+        })),
+      },
+    }), fence, 'school');
+    const loan2 = payload(await call(handle, 'checkout', {
+      memberCode: 'AG-002', copyCode: `${book.id}:1`, idempotencyKey: 'replay-out-02',
+    }));
+    expect(loan2.ok).toBe(true);
+    // Old key + old loanId replay: already-returned error, loan2 untouched.
+    const replay = await call(handle, 'checkin', { loanId: loan1.loanId, idempotencyKey: 'replay-in-001' });
+    expect(replay.result.isError).toBe(true);
+    const loans = (await store.circulationSnapshot()).loans;
+    expect(loans.find(l => l.id === loan2.loanId).returnedAt).toBeNull();
+    expect(loans.filter(l => l.returnedAt === null)).toHaveLength(1);
   } finally {
     const { rm } = await import('node:fs/promises');
     await rm(dir, { recursive: true, force: true });

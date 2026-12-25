@@ -109,18 +109,29 @@ const TOOLS = [
     },
   },
   {
-    name: 'checkin', scope: 'circulation:write',
-    description: 'Return one active loan by scanned copyCode or recordId+copyNumber. idempotencyKey required unless dryRun.',
+    name: 'lookup_copy', scope: 'circulation:write',
+    description: 'Desk lookup by scanned copyCode or recordId+copyNumber: title, copy, and the active loan (loanId, memberCode, dueAt) or available.',
     inputSchema: {
       type: 'object',
       properties: {
         copyCode: { type: 'string', maxLength: 200 },
         recordId: { type: 'string', maxLength: 64 },
         copyNumber: { type: 'integer', minimum: 1 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'checkin', scope: 'circulation:write',
+    description: 'Return exactly the loan named by loanId (from checkout, lookup_member, or lookup_copy). Binding to loan identity means a replayed or evicted idempotency key can never return a later patron loan of the same copy. idempotencyKey required unless dryRun.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        loanId: { type: 'string', maxLength: 64 },
         idempotencyKey: { type: 'string', minLength: 8, maxLength: 128 },
         dryRun: { type: 'boolean' },
       },
-      additionalProperties: false,
+      required: ['loanId'], additionalProperties: false,
     },
   },
   {
@@ -286,6 +297,30 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           code: member.code, name: member.name,
           activeLoans: active.length,
           overdueLoans: active.filter(l => Date.parse(l.dueAt) < now().getTime()).length,
+          loans: active.map(l => ({
+            loanId: l.id,
+            title: snapshot.records.find(r => r.id === l.recordId)?.title ?? null,
+            copyNumber: l.copyNumber, dueAt: l.dueAt,
+            overdue: Date.parse(l.dueAt) < now().getTime(),
+          })),
+        });
+      }
+      case 'lookup_copy': {
+        const snapshot = await store.circulationSnapshot();
+        const resolved = resolveCopy(snapshot, cfg, args, { forCheckin: true });
+        if (resolved?.conflict) return toolError('conflicting copy identifiers: send exactly one of copyCode or recordId, with a consistent copyNumber');
+        if (!resolved) return toolError('copy not found');
+        if (resolved.ambiguous) return toolError('several copies are on loan: send copyNumber or the scanned copyCode');
+        const { record, copyNumber } = resolved;
+        if (copyNumber === null) return text({ title: record.title, copyNumber: null, available: true, loan: null });
+        const loan = snapshot.loans.find(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
+        return text({
+          title: record.title, copyNumber, available: !loan,
+          loan: loan ? {
+            loanId: loan.id,
+            memberCode: snapshot.members.find(m => m.id === loan.memberId)?.code ?? null,
+            dueAt: loan.dueAt, overdue: Date.parse(loan.dueAt) < now().getTime(),
+          } : null,
         });
       }
       case 'checkout':
@@ -297,7 +332,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         }
         const payload = name === 'checkout'
           ? { tool: name, memberCode: normalizeMemberCode(args.memberCode), copyCode: args.copyCode ?? null, recordId: args.recordId ?? null, copyNumber: args.copyNumber ?? null }
-          : { tool: name, copyCode: args.copyCode ?? null, recordId: args.recordId ?? null, copyNumber: args.copyNumber ?? null };
+          : { tool: name, loanId: typeof args.loanId === 'string' ? args.loanId : null };
         const digest = payloadDigest(payload);
         if (!dryRun) {
           const prior = ledgerLookup(cfg, actor, key, digest);
@@ -305,10 +340,24 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
         }
         const snapshot = await store.circulationSnapshot();
-        const resolved = resolveCopy(snapshot, cfg, args, { forCheckin: name === 'checkin' });
+        if (name === 'checkin') {
+          const loan = snapshot.loans.find(l => l.id === payload.loanId);
+          if (!loan) return toolError('loan not found');
+          if (loan.returnedAt !== null) return toolError('loan already returned');
+          if (dryRun) return text({ ok: true, dryRun: true, ...loanProjection(loan, snapshot) });
+          try {
+            const outcome = await store.checkin(loan.id, snapshot.revision, undefined, {
+              id: ledgerId(actor, key), digest, kind: 'checkin', at: now().toISOString(),
+              resultFor: returned => loanProjection(returned, snapshot),
+            });
+            return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });
+          } catch (error) {
+            return toolError(error.message);
+          }
+        }
+        const resolved = resolveCopy(snapshot, cfg, args);
         if (resolved?.conflict) return toolError('conflicting copy identifiers: send exactly one of copyCode or recordId, with a consistent copyNumber');
         if (!resolved) return toolError('copy not found');
-        if (resolved.ambiguous) return toolError('several copies are on loan: send copyNumber or the scanned copyCode');
         const { record, copyNumber } = resolved;
         if (name === 'checkout') {
           const member = snapshot.members.find(m => m.code === payload.memberCode);
@@ -330,20 +379,6 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
             }, snapshot.revision, undefined, {
               id: ledgerId(actor, key), digest, kind: 'checkout', at: now().toISOString(),
               resultFor: loan => loanProjection(loan, snapshot),
-            });
-            return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });
-          } catch (error) {
-            return toolError(error.message);
-          }
-        } else {
-          if (copyNumber === null) return toolError('no active loan for this title');
-          const loan = snapshot.loans.find(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
-          if (!loan) return toolError('no active loan for this copy');
-          if (dryRun) return text({ ok: true, dryRun: true, ...loanProjection(loan, snapshot) });
-          try {
-            const outcome = await store.checkin(loan.id, snapshot.revision, undefined, {
-              id: ledgerId(actor, key), digest, kind: 'checkin', at: now().toISOString(),
-              resultFor: returned => loanProjection(returned, snapshot),
             });
             return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });
           } catch (error) {

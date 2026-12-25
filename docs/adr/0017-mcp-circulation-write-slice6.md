@@ -64,3 +64,13 @@ desk lookup allowlist, no member export/delete/fine-waive tools.
   are rejected with no write.
 - Checkin by recordId infers only a uniquely active copy; several
   active copies require copyNumber/scanned code.
+
+## Amendment 2 (Dot R2)
+
+- Checkin is bound to **loan identity**: `checkin {loanId}` only, no
+  copy selectors. The desk obtains loanId from checkout, `lookup_member`
+  (active loan list), or the new `lookup_copy` scan lookup. A replayed
+  key whose receipt was evicted now hits "loan already returned" for
+  that exact loan and can never return a later patron's loan of the
+  same copy. Ledger retention (checkin longest, cap 1000) is only a
+  replay-result convenience, not the safety mechanism.
