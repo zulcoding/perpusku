@@ -63,3 +63,19 @@ ports) keep HTTP MCP for slice 8; stdio runs beside the installation data
   (`catalog:read`, `reports:read` opt-in) — never widen theme scopes.
 - Token creation/revocation is admin-only behind session + CSRF guard;
   deploy of this slice still needs Rizky's approval per instance.
+
+## Amendment (Dot R1, same slice)
+
+- FileStore is cross-process safe: every writer (web app and MCP stdio
+  alike) takes an exclusive `db.json.lock` lockfile and reloads inside
+  it; readers refresh on file-signature change. A lock older than 15s is
+  broken as crashed-owner debris; contended writers retry up to 10s.
+  Without this, a second process cloned stale state over revocations and
+  circulation writes.
+- Token hashes are installation credentials: omitted from backup exports,
+  and any restore invalidates all MCP tokens (`mcpTokens: []`) instead of
+  resurrecting revoked ones or importing another installation's tokens.
+- Token sanitization prioritizes active entries (cap 10) over a bounded
+  revoked/expired tail, so replacements after revoke are never crowded
+  out. MCP proposal dedupe is actor-scoped: identical packages from two
+  tokens yield separate own drafts; admin paste-JSON dedupe stays global.

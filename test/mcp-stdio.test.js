@@ -197,3 +197,93 @@ test('stdio subprocess speaks newline JSON-RPC with env token', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('two FileStore processes/instances share DATA_DIR without stale overwrite (Dot PR#36 P1)', async () => {
+  const { dir, store: app, token, entry, fence } = await fixture();
+  try {
+    const { FileStore } = await import('../src/store.js');
+    const mcpStore = new FileStore(dir);
+    const handle = createMcpHandler({ store: mcpStore, token });
+    expect(payload(await call(handle, 'list_themes')).builtins).toHaveLength(3); // MCP loaded
+    // App writes after MCP loaded: revoke + add a book.
+    await app.transitionConfig(cfg => revokeToken(cfg, entry.id), fence, 'school');
+    await app.addRecord({ title: 'Buku Baru', author: 'Penulis', kind: 'book', copies: 1 }, fence);
+    // MCP sees revocation immediately (refresh-on-read), cannot propose.
+    expect((await call(handle, 'propose_theme', { package: senja() })).result.isError).toBe(true);
+    // New token via app; MCP proposes; app then writes unrelated config.
+    const created = await app.transitionConfig(cfg => createToken(cfg, { label: 'Model 2' }), fence, 'school');
+    const handle2 = createMcpHandler({ store: mcpStore, token: created.plaintext });
+    expect(payload(await call(handle2, 'propose_theme', { package: senja() })).ok).toBe(true);
+    await app.updateConfigFields({ address: 'Jl. Baru' }, fence, 'school');
+    const fresh = await new FileStore(dir).getConfig();
+    expect(fresh.address).toBe('Jl. Baru');
+    expect(sanitizeDrafts(fresh)).toHaveLength(1); // MCP draft retained
+    expect(sanitizeTokens(fresh).filter(t => !t.revokedAt)).toHaveLength(1);
+    const records = await new FileStore(dir).listRecords();
+    expect(records.some(r => r.title === 'Buku Baru')).toBe(true); // app write retained
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('backup export omits token hashes and restore invalidates tokens (Dot PR#36 P1)', async () => {
+  const { dir, store, token, entry, fence } = await fixture();
+  try {
+    const backup = await store.exportAll();
+    expect(JSON.stringify(backup)).not.toContain(hashToken(token));
+    expect(backup.config.mcpTokens).toBeUndefined();
+    // Old backup taken before revoke, with tokens smuggled back in:
+    const poisoned = structuredClone(backup);
+    poisoned.config.mcpTokens = (await store.getConfig()).mcpTokens;
+    await store.transitionConfig(cfg => revokeToken(cfg, entry.id), fence, 'school');
+    await store.importAll(poisoned, fence);
+    const config = await store.getConfig();
+    expect(config.mcpTokens).toEqual([]);
+    expect(authenticateToken(config, token)).toBeNull();
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('token cap: replacement after revoke authenticates, actives retained (Dot PR#36 P2)', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const made = [];
+    for (let i = 0; i < 9; i++) {
+      made.push(await store.transitionConfig(cfg => createToken(cfg, { label: `T${i}` }), fence, 'school'));
+    }
+    const full = await store.transitionConfig(cfg => createToken(cfg, { label: 'overflow' }), fence, 'school');
+    expect(full.ok).toBe(false); // 10 active already (fixture + 9)
+    await store.transitionConfig(cfg => revokeToken(cfg, made[0].entry.id), fence, 'school');
+    const replacement = await store.transitionConfig(cfg => createToken(cfg, { label: 'pengganti' }), fence, 'school');
+    expect(replacement.ok).toBe(true);
+    const config = await store.getConfig();
+    expect(authenticateToken(config, replacement.plaintext)?.label).toBe('pengganti');
+    expect(sanitizeTokens(config).filter(t => !t.revokedAt)).toHaveLength(10);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('identical proposal from two tokens yields separate own drafts (Dot PR#36 P2)', async () => {
+  const { dir, store, token, fence } = await fixture();
+  try {
+    const other = await store.transitionConfig(cfg => createToken(cfg, { label: 'Model lain' }), fence, 'school');
+    const first = payload(await call(createMcpHandler({ store, token }), 'propose_theme', { package: senja() }));
+    const second = payload(await call(createMcpHandler({ store, token: other.plaintext }), 'propose_theme', { package: senja() }));
+    expect(second.ok).toBe(true);
+    expect(second.duplicate).toBe(false);
+    expect(second.draftId).not.toBe(first.draftId);
+    expect(payload(await call(createMcpHandler({ store, token: other.plaintext }), 'list_themes')).ownDrafts).toHaveLength(1);
+    // Same token re-proposing still dedupes to its own draft.
+    const again = payload(await call(createMcpHandler({ store, token }), 'propose_theme', { package: senja() }));
+    expect(again.duplicate).toBe(true);
+    expect(again.draftId).toBe(first.draftId);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});

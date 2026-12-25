@@ -139,7 +139,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           current => {
             const auth = authenticateToken(current, token, { now: now() });
             if (!auth || !auth.scopes.includes('theme:propose')) return { ok: false, code: 'UNAUTHORIZED' };
-            return proposeDraft(current, args.package, { by: actor });
+            return proposeDraft(current, args.package, { by: actor, dedupeByActor: true });
           },
         );
         if (result.code === 'UNAUTHORIZED') return toolError('unauthorized: pairing token missing, expired, or revoked');

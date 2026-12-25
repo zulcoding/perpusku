@@ -56,7 +56,7 @@ test('MySqlStore locks config before profile checks and persists the stale-write
   await expect(editor.updateConfigFields({ libraryName: 'Jangan Timpa' }, snapshot.gen, 'school')).rejects.toMatchObject({ code: 'STALE' });
   expect(events.splice(0)).toEqual(rejectedTransaction);
   const current = await editor.getConfigSnapshot();
-  expect(current).toEqual({ config: { ...backup.config, circulationRevision: expect.any(String), sessionEpoch: expect.any(String) }, gen: 1 });
+  expect(current).toEqual({ config: { ...backup.config, circulationRevision: expect.any(String), sessionEpoch: expect.any(String), mcpTokens: [] }, gen: 1 });
   expect(circulationRevision(current.config)).not.toBe(circulationRevision(snapshot.config));
 
   await editor.updateConfigFields({ address: 'Alamat Baru' }, current.gen, 'school');
@@ -86,5 +86,5 @@ test('MySqlStore locks config before profile checks and persists the stale-write
   expect(await restorer.importRecords([record], { gen: 3, sessionEpoch: 'revoked' })).toEqual({ inserted: 1, skipped: [] });
   expect(events.splice(0)).toEqual(['begin', 'lock main', 'lock generation', 'SELECT title,author,isbn FROM', 'INSERT INTO records', 'commit', 'release']);
   await restorer.importAll({ ...backup, config: { ...backup.config, profile: 'small', sessionEpoch: 'from-backup' } }, 3);
-  expect(await editor.getConfigSnapshot()).toEqual({ config: { ...backup.config, profile: 'small', circulationRevision: expect.any(String), sessionEpoch: 'revoked' }, gen: 4 });
+  expect(await editor.getConfigSnapshot()).toEqual({ config: { ...backup.config, profile: 'small', circulationRevision: expect.any(String), sessionEpoch: 'revoked', mcpTokens: [] }, gen: 4 });
 });

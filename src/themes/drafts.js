@@ -85,12 +85,15 @@ export function activeCustomPackage(cfg) {
 // Propose: validate, pin digest, append immutable draft (cap enforced).
 // Returns { ok:false, errors } | { ok:true, draft, fields } where fields is
 // the config update to persist through the fenced store write.
-export function proposeDraft(cfg, pkg, { by, now = new Date().toISOString(), id = randomUUID() } = {}) {
+export function proposeDraft(cfg, pkg, { by, now = new Date().toISOString(), id = randomUUID(), dedupeByActor = false } = {}) {
   const { ok, errors } = validateThemePackage(pkg);
   if (!ok) return { ok: false, errors };
   const drafts = sanitizeDrafts(cfg);
   const digest = packageDigest(pkg);
-  const existing = drafts.find(d => d.digest === digest);
+  // MCP dedupe is actor-scoped: a second token proposing the identical
+  // package gets its own draft, never the first token's draft id
+  // (Dot PR#36 P2). Admin paste-JSON keeps global dedupe.
+  const existing = drafts.find(d => d.digest === digest && (!dedupeByActor || d.by === by));
   if (existing) return { ok: true, draft: existing, fields: null, duplicate: true };
   if (drafts.length >= MAX_THEME_DRAFTS) {
     return { ok: false, errors: [{ path: 'drafts', code: 'too_many', message: `maksimal ${MAX_THEME_DRAFTS} draf; hapus draf lama dulu` }] };

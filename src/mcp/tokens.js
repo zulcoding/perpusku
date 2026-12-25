@@ -20,17 +20,23 @@ const shortStr = (v, max) => typeof v === 'string' && v.length > 0 && v.length <
 // Stored token entries are re-whitelisted on every read, like theme state:
 // a restored/tampered config cannot mint a token with extra scopes, a
 // non-hash credential, or a missing expiry.
-export function sanitizeTokens(cfg) {
+const isActiveToken = (t, nowMs) => !t.revokedAt && Date.parse(t.expiresAt) > nowMs;
+
+export function sanitizeTokens(cfg, nowMs = Date.now()) {
   if (!Array.isArray(cfg?.mcpTokens)) return [];
-  return cfg.mcpTokens
+  const valid = cfg.mcpTokens
     .filter(t => isRecord(t) && shortStr(t.id, 64) && shortStr(t.label, 80)
       && typeof t.hash === 'string' && /^[a-f0-9]{64}$/.test(t.hash)
       && Array.isArray(t.scopes) && t.scopes.length > 0
       && t.scopes.every(scope => MCP_SCOPES.includes(scope))
       && shortStr(t.createdAt, 40) && shortStr(t.expiresAt, 40)
       && (t.revokedAt === null || shortStr(t.revokedAt, 40))
-      && (t.lastUsedAt === null || shortStr(t.lastUsedAt, 40)))
-    .slice(0, MAX_MCP_TOKENS);
+      && (t.lastUsedAt === null || shortStr(t.lastUsedAt, 40)));
+  // Active tokens are never crowded out by revoked/expired history
+  // (Dot PR#36 P2): cap actives at MAX, keep a bounded terminal tail.
+  const active = valid.filter(t => isActiveToken(t, nowMs)).slice(0, MAX_MCP_TOKENS);
+  const terminal = valid.filter(t => !isActiveToken(t, nowMs)).slice(-MAX_MCP_TOKENS);
+  return [...active, ...terminal];
 }
 
 // Create: returns the plaintext once; only its hash enters config fields.
@@ -54,7 +60,8 @@ export function createToken(cfg, { label, scopes = MCP_SCOPES, ttlDays = 30, now
     revokedAt: null,
     lastUsedAt: null,
   };
-  return { ok: true, plaintext, entry, fields: { mcpTokens: [...tokens, entry] } };
+  const terminal = tokens.filter(t => t.revokedAt || !(Date.parse(t.expiresAt) > now.getTime()));
+  return { ok: true, plaintext, entry, fields: { mcpTokens: [...active, ...terminal.slice(-(MAX_MCP_TOKENS - 1)), entry] } };
 }
 
 export function revokeToken(cfg, tokenId, { now = new Date() } = {}) {
