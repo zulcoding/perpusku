@@ -13,6 +13,11 @@ import { validateThemePackage } from './package.js';
 
 export const PREVIEW_SURFACES = Object.freeze(['landing', 'katalog', 'login']);
 export const PREVIEW_MAX_BYTES = 512 * 1024;
+// Deterministic bound for the katalog surface: same first page (title
+// order) for active and candidate, true totals reported in the page, so
+// a multi-thousand-title real catalog still previews under the byte cap
+// instead of 422ing both frames (Dot PR#34 P2). Cap itself unchanged.
+export const PREVIEW_CATALOG_LIMIT = 48;
 
 const FIXTURE_BOOKS = [
   ['Laskar Pelangi', 'Andrea Hirata', 'Bentang Pustaka', 2005, '813'],
@@ -61,7 +66,7 @@ export function renderThemePreview(pkg, { surface = 'landing', mode = 'light', d
   const cfg = { ...data.cfg, theme: ephemeralTheme(pkg) };
   let html;
   if (surface === 'landing') html = landingPage(cfg, data.profileLabel, data.items, data.memberCount);
-  else if (surface === 'katalog') html = publicCatalog(cfg, catalogView(data.items, {}, false, cfg.appSecret));
+  else if (surface === 'katalog') html = publicCatalog(cfg, catalogView(data.items, {}, false, cfg.appSecret, { previewLimit: PREVIEW_CATALOG_LIMIT }));
   else html = loginPage(cfg);
   if (mode === 'dark') html = html.replace('data-color-mode="light"', 'data-color-mode="dark"');
   const bytes = new TextEncoder().encode(html).length;

@@ -42,7 +42,11 @@ function bookCard({ record: b, active, copies, available }, staff, classificatio
 export const bookGrid = (items, { staff = false, classificationLabel = value => value, secret = '' } = {}) => `<div class="bookgrid">${items.map(item => bookCard(item, staff, classificationLabel, secret)).join('')}</div>`;
 export const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
 
-export function catalogView(items, query, staff, secret = '') {
+// previewLimit (slice 2 admin preview): bound rendered cards + filter
+// options deterministically so a large real catalog cannot blow the
+// preview byte cap; the results line reports the true totals. Live
+// catalog passes no limit and is unchanged.
+export function catalogView(items, query, staff, secret = '', { previewLimit = 0 } = {}) {
   if (!staff) items = publicItems(items);
   const q = (query.q || '').slice(0, 255);
   const needle = q.trim().toLocaleLowerCase('id');
@@ -58,7 +62,7 @@ export function catalogView(items, query, staff, secret = '') {
   const matchesCategory = value => (!category || value === category) && (!ddcClass || ddcClassOf(value) === ddcClass);
   const newest = query.sort === 'terbaru';
   const inStock = query.tersedia === '1';
-  const valuesFor = key => [...new Set(items.map(({ record }) => record[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id'));
+  const valuesFor = key => [...new Set((previewLimit ? matches.slice(0, previewLimit) : items).map(({ record }) => record[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id'));
   const options = (values, selected, label = v => v) => values.map(value => `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label(value))}</option>`).join('');
   const matches = items.filter(({ record: b, available }) => (!kind || b.kind === kind) && matchesCategory(b.classification) && (!inStock || available > 0) && matchesText(b))
     .sort((a, b) => (newest ? yearOrder : titleOrder)(a.record, b.record));
@@ -76,8 +80,8 @@ export function catalogView(items, query, staff, secret = '') {
     <div><label for="catalog-category">Kategori</label><select id="catalog-category" name="kategori"><option value=""${category ? '' : ' selected'}>Semua kategori</option>${options(valuesFor('classification'), category)}</select></div>
     <div><label for="catalog-sort">Urutkan</label><select id="catalog-sort" name="sort"><option value="judul">Judul (A–Z)</option><option value="terbaru"${newest ? ' selected' : ''}>Terbaru (tahun terbit)</option></select></div>
     <label class="stock-toggle"><input name="tersedia" type="checkbox" value="1"${inStock ? ' checked' : ''}> Hanya tersedia</label><div class="action-row filter-actions">${classFilter}<button class="primary">Terapkan</button>${q || kind || category || ddcClass || newest || inStock ? '<a class="btn ghost" href="/katalog">Atur ulang</a>' : ''}</div></form>
-    <p class="results-count">${numberLabel(matches.length)} dari ${numberLabel(items.length)} judul</p>
-    ${matches.length ? bookGrid(matches, { staff, secret }) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
+    <p class="results-count">${previewLimit && matches.length > previewLimit ? `Pratinjau menampilkan ${numberLabel(previewLimit)} dari ${numberLabel(matches.length)} judul (total katalog ${numberLabel(items.length)}); tema yang sama berlaku untuk seluruh katalog.` : `${numberLabel(matches.length)} dari ${numberLabel(items.length)} judul`}</p>
+    ${matches.length ? bookGrid(previewLimit ? matches.slice(0, previewLimit) : matches, { staff, secret }) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
 }
 
 export function publicCatalog(cfg, content) {
