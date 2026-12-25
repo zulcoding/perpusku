@@ -49,3 +49,18 @@ desk lookup allowlist, no member export/delete/fine-waive tools.
   themselves remain the record. Cap 100 means very old keys can be
   reused after eviction — deterministic loanId still prevents a
   duplicate checkout loan for the same actor+key+payload.
+
+## Amendment (Dot R1)
+
+- The idempotency receipt is checked and recorded **inside the store
+  transaction** with the loan mutation (FileStore mutate, MariaDB
+  fencedWrite config-row lock), never as a separate swallowed write.
+  Concurrent same-key/different-payload requests: exactly one mutates.
+  Checkin replay resolves the original receipt even after the copy is
+  re-loaned; it never returns or touches the new patron's loan. Ledger
+  cap raised to 1000.
+- Copy selectors are exclusive: scanned copyCode XOR public recordId,
+  embedded copy number must agree with an explicit one; contradictions
+  are rejected with no write.
+- Checkin by recordId infers only a uniquely active copy; several
+  active copies require copyNumber/scanned code.

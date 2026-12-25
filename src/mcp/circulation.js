@@ -12,7 +12,7 @@ import { publicIdFor } from '../catalog-ui.js';
 // validates and previews without writing or consuming the key. Desk
 // lookup returns code+name+counts only — no contact/NIS/member export.
 
-export const MAX_LEDGER_ENTRIES = 100;
+export const MAX_LEDGER_ENTRIES = 1000;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 export const ledgerId = (actor, key) => sha256(`${actor}|${key}`);
@@ -52,14 +52,24 @@ export const normalizeMemberCode = value =>
 // Also accept the opaque public id + explicit copyNumber, so a model that
 // found the book via search_catalog can check it out without ever seeing
 // raw ids. Returns { record, copyNumber } or null; demo never loanable.
-export function resolveCopy(snapshot, cfg, { copyCode, recordId, copyNumber }) {
+export function resolveCopy(snapshot, cfg, { copyCode, recordId, copyNumber }, { forCheckin = false } = {}) {
+  // Exactly one selector (Dot PR#39 P1): scanned copyCode XOR public
+  // recordId, and an embedded copy number must not contradict an explicit
+  // one. Ambiguity is rejected, never resolved by catalog order.
+  const hasCopyCode = typeof copyCode === 'string' && copyCode.length > 0;
+  const hasRecordId = typeof recordId === 'string' && recordId.length > 0;
+  if (hasCopyCode && hasRecordId) return { conflict: true };
+  if (!hasCopyCode && !hasRecordId) return null;
   let rawId = null;
   let copy = Number.isInteger(copyNumber) ? copyNumber : null;
-  if (typeof copyCode === 'string' && copyCode.length <= 200) {
+  if (hasCopyCode) {
+    if (copyCode.length > 200) return null;
     const at = copyCode.lastIndexOf(':');
     if (at > 0 && /^\d{1,6}$/.test(copyCode.slice(at + 1))) {
       rawId = copyCode.slice(0, at);
-      copy = Number(copyCode.slice(at + 1));
+      const embedded = Number(copyCode.slice(at + 1));
+      if (copy !== null && copy !== embedded) return { conflict: true };
+      copy = embedded;
     } else rawId = copyCode;
   }
   const catalog = snapshot.records.filter(record => !isDemoRecord(record) && record.kind === 'book');
@@ -67,11 +77,19 @@ export function resolveCopy(snapshot, cfg, { copyCode, recordId, copyNumber }) {
     || (typeof recordId === 'string' && publicIdFor(cfg.appSecret || '', r.id) === recordId));
   if (!record) return null;
   if (copy === null) {
-    const active = new Set(snapshot.loans
+    const activeCopies = snapshot.loans
       .filter(l => l.recordId === record.id && l.returnedAt === null)
-      .map(l => l.copyNumber));
-    copy = Array.from({ length: record.copies ?? 1 }, (_, i) => i + 1).find(n => !active.has(n)) ?? null;
-    if (copy === null) return { record, copyNumber: null };
+      .map(l => l.copyNumber);
+    if (forCheckin) {
+      // Infer only a uniquely active copy; several active copies need an
+      // explicit copyNumber/scanned code (Dot PR#39 P2).
+      if (activeCopies.length !== 1) return { record, copyNumber: null, ambiguous: activeCopies.length > 1 };
+      copy = activeCopies[0];
+    } else {
+      const active = new Set(activeCopies);
+      copy = Array.from({ length: record.copies ?? 1 }, (_, i) => i + 1).find(n => !active.has(n)) ?? null;
+      if (copy === null) return { record, copyNumber: null };
+    }
   }
   if (copy < 1 || copy > (record.copies ?? 1)) return null;
   return { record, copyNumber: copy };

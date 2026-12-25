@@ -4,7 +4,7 @@ import { renderThemePreview, PREVIEW_SURFACES } from '../themes/preview.js';
 import { proposeDraft, sanitizeDrafts, themeRevisionOf } from '../themes/drafts.js';
 import { authenticateToken, tokenActor } from './tokens.js';
 import {
-  deterministicLoanId, ledgerFields, ledgerLookup, loanProjection,
+  deterministicLoanId, ledgerId, ledgerLookup, loanProjection,
   normalizeMemberCode, payloadDigest, resolveCopy,
 } from './circulation.js';
 import { isDemoRecord } from '../demo-record.js';
@@ -305,10 +305,11 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
         }
         const snapshot = await store.circulationSnapshot();
-        const resolved = resolveCopy(snapshot, cfg, args);
+        const resolved = resolveCopy(snapshot, cfg, args, { forCheckin: name === 'checkin' });
+        if (resolved?.conflict) return toolError('conflicting copy identifiers: send exactly one of copyCode or recordId, with a consistent copyNumber');
         if (!resolved) return toolError('copy not found');
+        if (resolved.ambiguous) return toolError('several copies are on loan: send copyNumber or the scanned copyCode');
         const { record, copyNumber } = resolved;
-        let result;
         if (name === 'checkout') {
           const member = snapshot.members.find(m => m.code === payload.memberCode);
           if (!member) return toolError('member not found');
@@ -320,38 +321,35 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           }
           const loanId = deterministicLoanId(actor, key, digest);
           try {
-            const loan = await store.checkout({
+            // Receipt is checked + recorded inside the store transaction
+            // with the loan itself (Dot PR#39 P1): no split write, no
+            // swallowed ledger failure, conflicting concurrent keys lose.
+            const outcome = await store.checkout({
               loanId, memberId: member.id, recordId: record.id, copyNumber,
               copyVersion: snapshot.loans.filter(l => l.recordId === record.id && l.copyNumber === copyNumber).length,
-            }, snapshot.revision);
-            result = loanProjection(loan, snapshot);
+            }, snapshot.revision, undefined, {
+              id: ledgerId(actor, key), digest, at: now().toISOString(),
+              resultFor: loan => loanProjection(loan, snapshot),
+            });
+            return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });
           } catch (error) {
-            // Replay/concurrent duplicate: deterministic loanId already
-            // exists, return that loan instead of creating a second one.
-            const fresh = await store.circulationSnapshot();
-            const existing = fresh.loans.find(l => l.id === loanId);
-            if (!existing) return toolError(error.message);
-            result = loanProjection(existing, fresh);
-            await store.transitionConfig(current => ({ fields: ledgerFields(current, actor, key, digest, result, now().toISOString()) })).catch(() => {});
-            return text({ ok: true, duplicate: true, ...result });
+            return toolError(error.message);
           }
         } else {
-          if (copyNumber === null) return toolError('copyNumber is required for checkin when no copy is available to infer');
+          if (copyNumber === null) return toolError('no active loan for this title');
           const loan = snapshot.loans.find(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
           if (!loan) return toolError('no active loan for this copy');
           if (dryRun) return text({ ok: true, dryRun: true, ...loanProjection(loan, snapshot) });
           try {
-            const returned = await store.checkin(loan.id, snapshot.revision);
-            result = loanProjection(returned, snapshot);
+            const outcome = await store.checkin(loan.id, snapshot.revision, undefined, {
+              id: ledgerId(actor, key), digest, at: now().toISOString(),
+              resultFor: returned => loanProjection(returned, snapshot),
+            });
+            return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });
           } catch (error) {
-            const freshCfg = await store.getConfig();
-            const prior = ledgerLookup(freshCfg, actor, key, digest);
-            if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
             return toolError(error.message);
           }
         }
-        await store.transitionConfig(current => ({ fields: ledgerFields(current, actor, key, digest, result, now().toISOString()) })).catch(() => {});
-        return text({ ok: true, duplicate: false, ...result });
       }
       case 'propose_theme': {
         // Transition re-validates against current config under the store

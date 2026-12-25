@@ -511,3 +511,61 @@ test('slice6 circulation write: scope, dry-run, idempotent checkout/checkin, des
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('slice6 Dot fixes: selector conflict, checkin inference, atomic receipt replay', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const bookA = await store.addRecord({ title: 'Buku A', author: 'X', copies: 2, kind: 'book' }, fence);
+    const bookB = await store.addRecord({ title: 'Buku B', author: 'Y', copies: 1, kind: 'book' }, fence);
+    const { revision } = await store.circulationSnapshot();
+    await store.createMember({ code: 'AG-001', name: 'Dewi' }, revision);
+    const circ = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Meja', scopes: ['catalog:read', 'circulation:write'] }), fence, 'school');
+    const handle = createMcpHandler({ store, token: circ.plaintext });
+    const search = payload(await call(handle, 'search_catalog', { query: 'Buku B' }));
+    // Contradictory selectors: no write.
+    const conflict = await call(handle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${bookA.id}:1`, recordId: search.records[0].id, idempotencyKey: 'conflict-001',
+    });
+    expect(conflict.result.isError).toBe(true);
+    expect(conflict.result.content[0].text).toContain('conflicting');
+    const conflict2 = await call(handle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${bookA.id}:1`, copyNumber: 2, idempotencyKey: 'conflict-002',
+    });
+    expect(conflict2.result.isError).toBe(true);
+    expect((await store.circulationSnapshot()).loans).toHaveLength(0);
+    // Concurrent same key, different payload: exactly one loan.
+    const outcomes = await Promise.all([
+      call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${bookA.id}:1`, idempotencyKey: 'race-key-001' }),
+      call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${bookA.id}:2`, idempotencyKey: 'race-key-001' }),
+    ]);
+    expect(outcomes.filter(o => !o.result.isError)).toHaveLength(1);
+    expect((await store.circulationSnapshot()).loans).toHaveLength(1);
+    const firstLoan = (await store.circulationSnapshot()).loans[0];
+    // Receipt recorded atomically with the loan.
+    expect((await store.getConfig()).mcpLedger).toHaveLength(1);
+    // Checkin by recordId only: uniquely active copy inferred.
+    const searchA = payload(await call(handle, 'search_catalog', { query: 'Buku A' }));
+    const returned = payload(await call(handle, 'checkin', { recordId: searchA.records[0].id, idempotencyKey: 'return-0001' }));
+    expect(returned).toMatchObject({ ok: true, loanId: firstLoan.id, copyNumber: firstLoan.copyNumber });
+    // Re-checkout same copy to same member, then replay old checkin key:
+    // returns the original receipt, never touches the new active loan.
+    const again = payload(await call(handle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${bookA.id}:${firstLoan.copyNumber}`, idempotencyKey: 'checkout-again1',
+    }));
+    expect(again.ok).toBe(true);
+    const replay = payload(await call(handle, 'checkin', { recordId: searchA.records[0].id, idempotencyKey: 'return-0001' }));
+    expect(replay).toMatchObject({ duplicate: true, loanId: firstLoan.id });
+    const loans = (await store.circulationSnapshot()).loans;
+    expect(loans.find(l => l.id === again.loanId).returnedAt).toBeNull();
+    // Two active copies: recordId-only checkin is ambiguous, no write.
+    await call(handle, 'checkout', { memberCode: 'AG-001', copyCode: `${bookA.id}:${firstLoan.copyNumber === 1 ? 2 : 1}`, idempotencyKey: 'checkout-again2' });
+    const ambiguous = await call(handle, 'checkin', { recordId: searchA.records[0].id, idempotencyKey: 'return-0002' });
+    expect(ambiguous.result.isError).toBe(true);
+    expect(ambiguous.result.content[0].text).toContain('several copies');
+    expect((await store.circulationSnapshot()).loans.filter(l => l.returnedAt === null)).toHaveLength(2);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
