@@ -4,8 +4,9 @@
 // CHROME_BIN points at a Chromium/Chrome binary — headless screenshots at
 // desktop (1280) and mobile (375) widths next to each HTML file.
 // Usage: bun scripts/theme-preview.js [outDir]   (default: preview-out)
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { THEMES } from '../src/themes/index.js';
 import { renderThemePreviewSet } from '../src/themes/preview.js';
@@ -24,12 +25,14 @@ for (const theme of THEMES) {
     files++;
     if (chrome) {
       for (const [label, width] of [['desktop', 1280], ['mobile', 375]]) {
+        const shotPath = resolve(join(outDir, `${base}-${label}.png`));
         const shot = spawnSync(chrome, [
           '--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
-          `--window-size=${width},900`, `--screenshot=${join(outDir, `${base}-${label}.png`)}`,
-          `file://${process.cwd()}/${htmlPath}`,
+          `--window-size=${width},900`, `--screenshot=${shotPath}`,
+          pathToFileURL(resolve(htmlPath)).href,
         ], { timeout: 30_000, encoding: 'utf8' });
         if (shot.status !== 0) throw new Error(`screenshot failed for ${base}-${label}: ${shot.stderr || shot.error}`);
+        if (!(await stat(shotPath).catch(() => null))?.size) throw new Error(`screenshot missing or empty for ${base}-${label}: ${shotPath}`);
         files++;
       }
     }

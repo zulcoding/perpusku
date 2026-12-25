@@ -141,3 +141,26 @@ test('restored config theme object can never become a theme (Mia PR#34 P1)', asy
   backup.config.theme = 'lontar';
   expect(validateBackup(backup)).toBe(backup);
 });
+
+test('katalog preview bounds a multi-thousand-title catalog under the byte cap (Dot PR#34 P2)', () => {
+  const items = Array.from({ length: 2000 }, (_, i) => ({
+    record: {
+      id: `big-${i}`, title: `Judul ${String(i).padStart(4, '0')}`, author: `Pengarang ${i}`,
+      publisher: 'Penerbit Contoh', year: 2020, classification: `${100 + (i % 800)}`,
+      isbn: '', kind: 'book', copies: 2,
+    },
+    active: [], copies: 2, available: 2,
+  }));
+  const data = { cfg: { ...PREVIEW_FIXTURE.cfg, libraryName: 'Perpustakaan Besar' }, profileLabel: 'Pemda / Dinas', memberCount: 500, items };
+  const render = renderThemePreview(senja(), { surface: 'katalog', data });
+  expect(render.ok).toBe(true);
+  expect(render.bytes).toBeLessThanOrEqual(PREVIEW_MAX_BYTES);
+  expect(render.html).toContain('Pratinjau menampilkan 48 dari 2.000 judul (total katalog 2.000)');
+  expect(render.html).toContain('Judul 0000');
+  expect(render.html).not.toContain('Judul 1999');
+  // Same deterministic first page for a different theme.
+  const other = renderThemePreview(THEMES[0].package, { surface: 'katalog', data });
+  expect(other.ok).toBe(true);
+  expect(other.html).toContain('Judul 0000');
+  expect(other.html).not.toContain('Judul 1999');
+});
