@@ -39,11 +39,6 @@ export function ledgerLookup(cfg, actor, key, digest) {
   return entry.digest === digest ? { hit: true, result: entry.result } : { conflict: true };
 }
 
-export function ledgerFields(cfg, actor, key, digest, result, at) {
-  const entries = sanitizeLedger(cfg).filter(e => e.id !== ledgerId(actor, key));
-  entries.push({ id: ledgerId(actor, key), digest, result, at });
-  return { mcpLedger: entries.slice(-MAX_LEDGER_ENTRIES) };
-}
 
 export const normalizeMemberCode = value =>
   (typeof value === 'string' ? value.trim().toUpperCase().slice(0, 64) : '');

@@ -46,7 +46,7 @@ desk lookup allowlist, no member export/delete/fine-waive tools.
 - A desk model can run pinjam/kembali end-to-end with a circulation
   token; a stolen theme/catalog token cannot touch circulation.
 - Ledger is replay protection, not an audit log; the loan rows
-  themselves remain the record. Cap 100 means very old keys can be
+  themselves remain the record. Cap 1000 (checkin receipts retained longest) means very old keys can be
   reused after eviction — deterministic loanId still prevents a
   duplicate checkout loan for the same actor+key+payload.
 
@@ -74,3 +74,10 @@ desk lookup allowlist, no member export/delete/fine-waive tools.
   that exact loan and can never return a later patron's loan of the
   same copy. Ledger retention (checkin longest, cap 1000) is only a
   replay-result convenience, not the safety mechanism.
+
+## Amendment 3 (Mia delta3)
+
+- Circulation writes re-authenticate **inside the store transaction**
+  against locked config (same pattern as propose_theme): revoking a
+  desk token mid-call stops its checkout/checkin, no loan mutation and
+  no receipt. Contracts typedefs carry the receipt/outcome shape.

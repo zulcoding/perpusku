@@ -348,6 +348,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           try {
             const outcome = await store.checkin(loan.id, snapshot.revision, undefined, {
               id: ledgerId(actor, key), digest, kind: 'checkin', at: now().toISOString(),
+              authorize: current => authenticateToken(current, token, { now: now() })?.scopes.includes('circulation:write') === true,
               resultFor: returned => loanProjection(returned, snapshot),
             });
             return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });
@@ -378,6 +379,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
               copyVersion: snapshot.loans.filter(l => l.recordId === record.id && l.copyNumber === copyNumber).length,
             }, snapshot.revision, undefined, {
               id: ledgerId(actor, key), digest, kind: 'checkout', at: now().toISOString(),
+              authorize: current => authenticateToken(current, token, { now: now() })?.scopes.includes('circulation:write') === true,
               resultFor: loan => loanProjection(loan, snapshot),
             });
             return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });

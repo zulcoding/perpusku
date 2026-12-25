@@ -78,6 +78,11 @@ export function validateBackup(d) {
 const RECEIPT_CAP = 1000;
 function receiptPrior(config, receipt) {
   if (!receipt) return null;
+  // Re-authenticate inside the transaction against locked config: a token
+  // revoked mid-call must not complete its circulation write (Mia PR#39 P2).
+  if (receipt.authorize && !receipt.authorize(config)) {
+    throw new CirculationError(401, 'unauthorized: pairing token missing, expired, or revoked');
+  }
   const entry = (Array.isArray(config.mcpLedger) ? config.mcpLedger : []).find(e => e?.id === receipt.id);
   if (!entry) return null;
   if (entry.digest !== receipt.digest) throw new CirculationError(409, 'Idempotency key sudah dipakai untuk payload berbeda.');

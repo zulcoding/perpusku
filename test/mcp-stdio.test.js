@@ -646,3 +646,48 @@ test('slice6 checkin replay after ledger eviction cannot return re-loaned copy (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('slice6 token revoked mid-call stops checkout and checkin writes (Mia delta3 P2)', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const book = await store.addRecord({ title: 'Buku Cabut', author: 'X', copies: 1, kind: 'book' }, fence);
+    const { revision } = await store.circulationSnapshot();
+    await store.createMember({ code: 'AG-001', name: 'Dewi' }, revision);
+    const circ = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Meja', scopes: ['circulation:write'] }), fence, 'school');
+    // Revoke after handler auth/snapshot, immediately before store write.
+    const racing = Object.create(store);
+    racing.checkout = async (...args) => {
+      await store.transitionConfig(cfg => revokeToken(cfg, circ.entry.id), fence, 'school');
+      return store.checkout(...args);
+    };
+    const handle = createMcpHandler({ store: racing, token: circ.plaintext });
+    const blocked = await call(handle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'revoke-out-01',
+    });
+    expect(blocked.result.isError).toBe(true);
+    expect(blocked.result.content[0].text).toContain('unauthorized');
+    expect((await store.circulationSnapshot()).loans).toHaveLength(0);
+    expect((await store.getConfig()).mcpLedger ?? []).toHaveLength(0);
+    // Fresh token checks out; revoke mid-checkin likewise stops the return.
+    const circ2 = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Meja 2', scopes: ['circulation:write'] }), fence, 'school');
+    const handle2 = createMcpHandler({ store, token: circ2.plaintext });
+    const loan = payload(await call(handle2, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'revoke-out-02',
+    }));
+    expect(loan.ok).toBe(true);
+    const racing2 = Object.create(store);
+    racing2.checkin = async (...args) => {
+      await store.transitionConfig(cfg => revokeToken(cfg, circ2.entry.id), fence, 'school');
+      return store.checkin(...args);
+    };
+    const handle3 = createMcpHandler({ store: racing2, token: circ2.plaintext });
+    const blockedIn = await call(handle3, 'checkin', { loanId: loan.loanId, idempotencyKey: 'revoke-in-001' });
+    expect(blockedIn.result.isError).toBe(true);
+    expect((await store.circulationSnapshot()).loans[0].returnedAt).toBeNull();
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
