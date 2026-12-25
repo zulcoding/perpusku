@@ -8,7 +8,10 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 // for theme redesign: theme:read + theme:propose. There is no apply scope
 // at any level — approval stays a dashboard admin action (ADR-0014).
 
-export const MCP_SCOPES = Object.freeze(['theme:read', 'theme:propose']);
+export const MCP_SCOPES = Object.freeze(['theme:read', 'theme:propose', 'catalog:read', 'reports:read']);
+// Default pairing stays theme-only; catalog/reports are opt-in per token
+// (design v2.3: least privilege, no broad read scope).
+export const DEFAULT_MCP_SCOPES = Object.freeze(['theme:read', 'theme:propose']);
 export const MAX_MCP_TOKENS = 10;
 const TOKEN_PREFIX = 'pk_mcp_';
 
@@ -40,7 +43,7 @@ export function sanitizeTokens(cfg, nowMs = Date.now()) {
 }
 
 // Create: returns the plaintext once; only its hash enters config fields.
-export function createToken(cfg, { label, scopes = MCP_SCOPES, ttlDays = 30, now = new Date() } = {}) {
+export function createToken(cfg, { label, scopes = DEFAULT_MCP_SCOPES, ttlDays = 30, now = new Date() } = {}) {
   const tokens = sanitizeTokens(cfg);
   const active = tokens.filter(t => !t.revokedAt && Date.parse(t.expiresAt) > now.getTime());
   if (active.length >= MAX_MCP_TOKENS) {
