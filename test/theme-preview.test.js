@@ -1,0 +1,122 @@
+import { expect, test } from 'bun:test';
+import { THEMES } from '../src/themes/index.js';
+import { PREVIEW_FIXTURE, PREVIEW_MAX_BYTES, renderThemePreview, renderThemePreviewSet } from '../src/themes/preview.js';
+
+const senja = () => ({
+  schema: 'perpusku-theme/1', id: 'senja-pustaka', name: 'Senja Pustaka', version: '1.0.0',
+  author: 'model/user label', description: 'Contoh dari dokumen desain.',
+  tokens: {
+    light: { bg: '#fbf1e7', surface: '#fffaf4', ink: '#3a2118', muted: '#7a5741', border: '#efd9c4', brand: '#a3441f', onBrand: '#fff6ec', brandSoft: '#f7e0cd', accent: '#e9a13b', hero: '#8f3c1e', onHero: '#fff3e4' },
+    dark: { bg: '#241611', surface: '#312016', ink: '#f7e8da', muted: '#d8bda6', border: '#5a3d2c', brand: '#f0a878', onBrand: '#33190c', brandSoft: '#4a2c1c', accent: '#e9a13b', hero: '#3a2013', onHero: '#f7e8da' },
+    typography: { display: 'serif', body: 'sans', scale: 'regular', headingWeight: 700 },
+    shape: { radius: 14, cardRadius: 18, button: 'pill', shadow: 'soft', density: 'regular' },
+  },
+  blocks: {
+    nav: { variant: 'topbar' },
+    hero: { variant: 'editorial', art: 'pattern', align: 'left', search: 'pill' },
+    stats: { variant: 'cards' }, featured: { variant: 'grid', count: 8 }, visit: { variant: 'strip' },
+  },
+  order: ['hero', 'stats', 'featured', 'visit'],
+  components: { bookCard: 'card', badge: 'soft', tabs: 'pill' },
+});
+
+test('fixture preview renders all surfaces and modes for built-ins and a user package', () => {
+  for (const pkg of [...THEMES.map(theme => theme.package), senja()]) {
+    const set = renderThemePreviewSet(pkg);
+    expect(set.ok).toBe(true);
+    expect(set.renders).toHaveLength(6);
+    for (const render of set.renders) {
+      expect(render.bytes).toBeLessThanOrEqual(PREVIEW_MAX_BYTES);
+      expect(render.html).toContain(`data-theme="${pkg.id}"`);
+      expect(render.html).toContain(`data-color-mode="${render.mode}"`);
+      // Token CSS is compiled from the package, scoped to its id.
+      expect(render.html).toContain(`html[data-theme=${pkg.id}]`);
+      expect(render.html).toContain(PREVIEW_FIXTURE.cfg.libraryName);
+    }
+    const landing = set.renders.find(r => r.surface === 'landing' && r.mode === 'light');
+    expect(landing.html).toContain('Ensiklopedia Anak');
+    const katalog = set.renders.find(r => r.surface === 'katalog' && r.mode === 'light');
+    expect(katalog.html).toContain('catalog-search');
+    expect(katalog.html).toContain('Laskar Pelangi');
+    const login = set.renders.find(r => r.surface === 'login' && r.mode === 'light');
+    expect(login.html).toContain('login-password');
+  }
+});
+
+test('invalid package, surface, and mode never half-render', () => {
+  const broken = senja();
+  broken.tokens.light.brand = 'red; } body { display:none';
+  const invalid = renderThemePreview(broken);
+  expect(invalid.ok).toBe(false);
+  expect(invalid.html).toBeUndefined();
+  expect(renderThemePreview(senja(), { surface: 'admin' }).ok).toBe(false);
+  expect(renderThemePreview(senja(), { mode: 'sepia' }).ok).toBe(false);
+  expect(renderThemePreviewSet(broken).renders).toEqual([]);
+});
+
+test('real-data preview uses caller cfg/items and does not mutate them', () => {
+  const cfg = { ...PREVIEW_FIXTURE.cfg, libraryName: 'Perpustakaan Nyata', theme: 'editorial', appSecret: 'real-secret-value' };
+  const data = { cfg, profileLabel: 'Sekolah', memberCount: 7, items: PREVIEW_FIXTURE.items.slice(0, 2) };
+  const render = renderThemePreview(senja(), { data });
+  expect(render.ok).toBe(true);
+  expect(render.html).toContain('Perpustakaan Nyata');
+  expect(render.html).toContain('data-theme="senja-pustaka"');
+  expect(render.html).not.toContain('real-secret-value');
+  expect(cfg.theme).toBe('editorial');
+});
+
+test('admin side-by-side preview is guarded and renders real data without applying', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createApp } = await import('../src/app.js');
+  const { FileStore } = await import('../src/store.js');
+  const dir = await mkdtemp(join(tmpdir(), 'pk-preview-'));
+  try {
+    const store = new FileStore(dir);
+    const app = createApp(store, {});
+    const form = values => ({
+      method: 'POST',
+      headers: { 'x-pustakaku-client': '1', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(values),
+    });
+    await app.request('/install', form({
+      libraryName: 'Perpustakaan Pratinjau', profile: 'school', adminName: 'Admin',
+      username: 'admin', password: 'password123', password2: 'password123',
+    }));
+    // Unauthenticated: both the page and the render frame redirect to login.
+    expect((await app.request('/pengaturan/pratinjau-tema')).headers.get('location')).toBe('/login');
+    expect((await app.request('/pengaturan/pratinjau-tema/render?theme=lontar')).headers.get('location')).toBe('/login');
+    const login = await app.request('/login', form({ username: 'admin', password: 'password123' }));
+    const cookie = login.headers.get('set-cookie')?.split(';')[0];
+    const auth = { headers: { cookie } };
+    const page = await app.request('/pengaturan/pratinjau-tema?theme=lontar&surface=katalog', auth);
+    expect(page.status).toBe(200);
+    const pageHtml = await page.text();
+    expect(pageHtml).toContain('Aktif: Editorial Klasik');
+    expect(pageHtml).toContain('Calon: Lontar');
+    expect(pageHtml).toContain('/pengaturan/pratinjau-tema/render?theme=lontar&surface=katalog');
+    expect(pageHtml).toContain('Keluar dari semua perangkat');
+    const render = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing', auth);
+    expect(render.status).toBe(200);
+    expect(render.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+    const renderHtml = await render.text();
+    expect(renderHtml).toContain('data-theme="lontar"');
+    expect(renderHtml).toContain('Perpustakaan Pratinjau');
+    expect((await app.request('/pengaturan/pratinjau-tema/render?theme=bukan-tema', auth)).status).toBe(400);
+    expect((await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=admin', auth)).status).toBe(422);
+    // Preview never applies: active theme is still the installed default.
+    expect((await store.getConfig()).theme).toBe('editorial');
+    const pengaturan = await (await app.request('/pengaturan', auth)).text();
+    expect(pengaturan).toContain('/pengaturan/pratinjau-tema');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('user package claiming a built-in id is still rejected', () => {
+  const impostor = { ...senja(), id: 'lontar' };
+  const render = renderThemePreview(impostor);
+  expect(render.ok).toBe(false);
+  expect(render.errors.map(e => e.code)).toContain('reserved_id');
+});
