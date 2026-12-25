@@ -17,10 +17,13 @@ for (const theme of THEMES) {
 }
 
 // Installation config (including restored backups) is data, never a CSS/HTML source.
+// Only objects minted by ephemeralTheme() below are trusted as themes. A
+// plain object from restored config/backup JSON is never in this set, so it
+// can never reach shell/CSS interpolation (Mia PR#34 P1 stored XSS).
+const ephemeralThemes = new WeakSet();
+
 export function resolveTheme(id) {
-  // Preview (slice 2) passes an ephemeral theme object built from a validated
-  // package; installation config stays an id string resolved against built-ins.
-  if (id && typeof id === 'object' && id.package) return id;
+  if (id && typeof id === 'object' && ephemeralThemes.has(id)) return id;
   return THEMES.find(theme => theme.id === id) ?? DEFAULT_THEME;
 }
 
@@ -28,11 +31,13 @@ export function resolveTheme(id) {
 // Callers must validate first (preview.js does); overrides stay empty because
 // a package can never carry raw CSS (ADR-0012).
 export function ephemeralTheme(pkg) {
-  return Object.freeze({
+  const theme = Object.freeze({
     id: pkg.id, name: pkg.name, description: pkg.description,
     layout: pkg.blocks.nav.variant, themeColor: pkg.tokens.light.hero,
     overrides: '', package: pkg,
   });
+  ephemeralThemes.add(theme);
+  return theme;
 }
 
 // Rendering decisions read the package, not the theme identity: a user theme

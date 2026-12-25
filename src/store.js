@@ -54,7 +54,7 @@ export function validateBackup(d) {
   }
   const c = d.config;
   if (c.installed !== true || !str(c.libraryName) || !PROFILES.includes(c.profile) || !str(c.appSecret) || c.appSecret.length < 32) throw new Error('invalid backup config');
-  for (const key of ['address', 'hours', 'phone', 'email', 'adminName', 'adminRole', 'adminEmail', 'circulationRevision'])
+  for (const key of ['address', 'hours', 'phone', 'email', 'adminName', 'adminRole', 'adminEmail', 'circulationRevision', 'theme'])
     if (c[key] !== undefined && typeof c[key] !== 'string') throw new Error('invalid backup config field');
   if (d.admins.length < 1) throw new Error('invalid backup: no admin');
   const uniq = (arr, k) => new Set(arr.map(x => x[k])).size === arr.length;

@@ -120,3 +120,24 @@ test('user package claiming a built-in id is still rejected', () => {
   expect(render.ok).toBe(false);
   expect(render.errors.map(e => e.code)).toContain('reserved_id');
 });
+
+test('restored config theme object can never become a theme (Mia PR#34 P1)', async () => {
+  const { resolveTheme, DEFAULT_THEME } = await import('../src/themes/index.js');
+  const { shell } = await import('../src/ui.js');
+  const { validateBackup } = await import('../src/store.js');
+  const payload = { id: 'x"><script>alert(1)</script>', themeColor: 'red"><script>alert(2)</script>', layout: 'topbar', overrides: '</style><script>alert(3)</script>', package: senja() };
+  expect(resolveTheme(payload)).toBe(DEFAULT_THEME);
+  expect(resolveTheme('tidak-ada')).toBe(DEFAULT_THEME);
+  expect(resolveTheme(undefined)).toBe(DEFAULT_THEME);
+  const html = shell('Uji', '<main>isi</main>', payload);
+  expect(html).not.toContain('<script>alert');
+  expect(html).toContain(`data-theme="${DEFAULT_THEME.id}"`);
+  const backup = {
+    config: { installed: true, libraryName: 'Perpus', profile: 'school', appSecret: 'x'.repeat(32), theme: payload },
+    admins: [{ id: 'a1', username: 'admin', passwordHash: `scrypt:${'a'.repeat(32)}:${'b'.repeat(128)}` }],
+    records: [], members: [], loans: [],
+  };
+  expect(() => validateBackup(backup)).toThrow('invalid backup config field');
+  backup.config.theme = 'lontar';
+  expect(validateBackup(backup)).toBe(backup);
+});
