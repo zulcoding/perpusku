@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { createMcpHandler } from '../src/mcp/server.js';
 import { authenticateToken, createToken, hashToken, revokeToken, sanitizeTokens } from '../src/mcp/tokens.js';
 import { sanitizeDrafts } from '../src/themes/drafts.js';
+import { publicIdFor } from '../src/catalog-ui.js';
 
 const senja = () => ({
   schema: 'perpusku-theme/1', id: 'senja-pustaka', name: 'Senja Pustaka', version: '1.0.0',
@@ -341,10 +342,14 @@ test('slice5 read tools: opt-in scopes, public projection, aggregate stats, no P
   const { dir, store, token, fence } = await fixture();
   try {
     const book = await store.addRecord(
-      { title: 'Laskar Pelangi', author: 'Andrea Hirata', year: 2005, isbn: '9793062797', category: 'Fiksi', copies: 2, documentUrl: 'https://example.org/lp.pdf', kind: 'book' },
+      { title: 'Laskar Pelangi', author: 'Andrea Hirata', publisher: 'Bentang Pustaka', classification: '813', year: 2005, isbn: '9793062797', category: 'Fiksi', copies: 2, documentUrl: 'https://example.org/lp.pdf', kind: 'book' },
       fence,
     );
-    await store.addRecord({ title: 'Bumi Manusia', author: 'Pramoedya', copies: 1, kind: 'book' }, fence);
+    const bumi = await store.addRecord({ title: 'Bumi Manusia', author: 'Pramoedya', copies: 1, kind: 'book', documentUrl: 'https://user:pass@example.org/bumi.pdf' }, fence);
+    const magazine = await store.addRecord(
+      { title: 'Majalah Tempo', author: 'Redaksi', publisher: 'Tempo Media', classification: '050', copies: 5, kind: 'majalah', documentUrl: 'javascript:alert(1)' },
+      fence,
+    );
     const { revision } = await store.circulationSnapshot();
     const member = await store.createMember({ code: 'AG-001', name: 'Nama Rahasia Anggota' }, revision);
     const afterMember = await store.circulationSnapshot();
@@ -359,20 +364,89 @@ test('slice5 read tools: opt-in scopes, public projection, aggregate stats, no P
     const handle = createMcpHandler({ store, token: catalogToken.plaintext });
     const search = payload(await call(handle, 'search_catalog', { query: 'pelangi' }));
     expect(search.total).toBe(1);
-    expect(search.records[0]).toMatchObject({ title: 'Laskar Pelangi', copies: 2, availableCopies: 1 });
+    // Opaque OPAC public id only (Mia PR#37 P2): never the raw record id,
+    // from which staff copy codes `<recordId>:<n>` are derivable.
+    const publicId = publicIdFor('x'.repeat(32), book.id);
+    expect(search.records[0]).toMatchObject({ id: publicId, title: 'Laskar Pelangi', kind: 'book', copies: 2, availableCopies: 1 });
+    expect(search.records[0].id).not.toBe(book.id);
+    // Search covers publisher/classification/category like OPAC.
+    for (const query of ['bentang', '813', 'fiksi']) {
+      expect(payload(await call(handle, 'search_catalog', { query })).total).toBe(1);
+    }
     const all = payload(await call(handle, 'search_catalog', { limit: 500 }));
     expect(all.limit).toBe(50);
-    expect(all.total).toBe(2); // demo record excluded
+    expect(all.total).toBe(3); // demo record excluded
     expect(JSON.stringify(all)).not.toContain('Nama Rahasia');
     expect(JSON.stringify(all)).not.toContain('AG-001');
-    const record = payload(await call(handle, 'get_record', { id: book.id }));
+    for (const raw of [book, bumi, magazine]) {
+      expect(JSON.stringify(all)).not.toContain(raw.id);
+      expect(JSON.stringify(all)).not.toContain(`${raw.id}:1`);
+    }
+    // Non-book: kind projected, not loanable, invalid documentUrl -> null.
+    const mag = all.records.find(r => r.title === 'Majalah Tempo');
+    expect(mag).toMatchObject({ kind: 'majalah', copies: 5, availableCopies: 0, documentUrl: null });
+    // Credential-bearing documentUrl is also nulled, valid https kept.
+    expect(all.records.find(r => r.title === 'Bumi Manusia').documentUrl).toBeNull();
+    const record = payload(await call(handle, 'get_record', { id: publicId }));
     expect(record.documentUrl).toBe('https://example.org/lp.pdf');
-    expect((await call(handle, 'get_record', { id: 'nope' })).result.isError).toBe(true);
+    expect(JSON.stringify(record)).not.toContain(book.id);
+    // No enumeration oracle: raw staff id, demo public id, and a missing
+    // id are indistinguishable.
+    const demo = (await store.circulationSnapshot()).records.find(r => r.kind === 'demo');
+    const errors = [];
+    for (const id of [book.id, `${book.id}:1`, publicIdFor('x'.repeat(32), demo.id), 'nope']) {
+      const res = await call(handle, 'get_record', { id });
+      expect(res.result.isError).toBe(true);
+      errors.push(res.result.content[0].text);
+    }
+    expect(new Set(errors).size).toBe(1);
     const stats = payload(await call(handle, 'library_stats'));
-    expect(stats).toMatchObject({ totalTitles: 2, totalCopies: 3, availableCopies: 2, activeLoans: 1, overdueLoans: 0, memberCount: 1, loansThisMonth: 1 });
+    expect(stats).toMatchObject({ totalTitles: 3, totalCopies: 8, availableCopies: 2, activeLoans: 1, overdueLoans: 0, memberCount: 1, totalLoans: 1, loansThisMonth: 1 });
     expect(JSON.stringify(stats)).not.toContain('Nama Rahasia');
     // Catalog token cannot propose themes.
     expect((await call(handle, 'propose_theme', { package: senja() })).result.isError).toBe(true);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('slice5 fix: WIB month boundary, stable sort tiebreak, raw ids absent', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const catalogToken = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Katalog', scopes: ['catalog:read', 'reports:read'] }), fence, 'school');
+    const rawA = '11111111-1111-4111-8111-111111111111';
+    const rawB = '22222222-2222-4222-8222-222222222222';
+    const snapshot = {
+      records: [
+        { id: rawB, title: 'Judul Sama', author: 'Penulis Sama', kind: 'book', copies: 1 },
+        { id: rawA, title: 'Judul Sama', author: 'Penulis Sama', kind: 'book', copies: 1 },
+      ],
+      members: [],
+      loans: [
+        // 2026-12-31 23:30 WIB (previous WIB month) and 2027-01-01 00:00 WIB.
+        { id: 'loan-a', recordId: rawA, memberId: 'm1', copyNumber: 1, loanedAt: '2026-12-31T16:30:00.000Z', dueAt: '2027-01-14T16:30:00.000Z', returnedAt: '2027-01-02T00:00:00.000Z' },
+        { id: 'loan-b', recordId: rawB, memberId: 'm1', copyNumber: 1, loanedAt: '2026-12-31T17:00:00.000Z', dueAt: '2027-01-14T17:00:00.000Z', returnedAt: null },
+      ],
+    };
+    const fakeStore = {
+      getConfig: () => store.getConfig(),
+      transitionConfig: (...args) => store.transitionConfig(...args),
+      circulationSnapshot: async () => snapshot,
+    };
+    // 2027-01-01 00:30 WIB: only the second loan is this (WIB) month;
+    // UTC month math would count both as December.
+    const handle = createMcpHandler({ store: fakeStore, token: catalogToken.plaintext, now: () => new Date('2026-12-31T17:30:00.000Z') });
+    const stats = payload(await call(handle, 'library_stats'));
+    expect(stats).toMatchObject({ totalLoans: 2, loansThisMonth: 1, activeLoans: 1 });
+    // Equal title+author: deterministic public-id tiebreak across pages.
+    const expected = [rawA, rawB].map(id => publicIdFor('x'.repeat(32), id)).sort();
+    const page1 = payload(await call(handle, 'search_catalog', { limit: 1, offset: 0 }));
+    const page2 = payload(await call(handle, 'search_catalog', { limit: 1, offset: 1 }));
+    expect([page1.records[0].id, page2.records[0].id]).toEqual(expected);
+    expect(JSON.stringify([page1, page2])).not.toContain(rawA);
+    expect(JSON.stringify([page1, page2])).not.toContain(rawB);
   } finally {
     const { rm } = await import('node:fs/promises');
     await rm(dir, { recursive: true, force: true });
