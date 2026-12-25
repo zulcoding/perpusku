@@ -1,4 +1,4 @@
-import { cssForTheme } from './ui-css.js';
+import { cssForResolvedTheme } from './ui-css.js';
 import { heroVariant, resolveTheme } from './themes/index.js';
 
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -36,7 +36,7 @@ const COLOR_MODE_JS = `<script>try{if(localStorage.getItem('pk-theme')==='dark')
 export const themeButton = `<button type="button" class="ghost theme-button" onclick="pkTheme()" aria-label="Ganti mode terang atau gelap">${icon('sun')}</button>`;
 export function shell(title, body, themeId) {
   const theme = resolveTheme(themeId);
-  return `<!doctype html><html lang="id" data-theme="${theme.id}" data-color-mode="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="${theme.themeColor}"><title>${esc(title)} — PustakaKu</title><style>${cssForTheme(theme)}</style>${COLOR_MODE_JS}</head><body>${body}</body></html>`;
+  return `<!doctype html><html lang="id" data-theme="${esc(theme.id)}" data-color-mode="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="${esc(theme.themeColor)}"><title>${esc(title)} — PustakaKu</title><style>${cssForResolvedTheme(theme)}</style>${COLOR_MODE_JS}</head><body>${body}</body></html>`;
 }
 
 const STAFF_NAV = [

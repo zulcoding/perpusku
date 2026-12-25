@@ -11,6 +11,7 @@ import { ddcClassOf } from './ddc-ui.js';
 import { landingPage } from './landing-ui.js';
 import { loginError, loginPage } from './login-ui.js';
 import { DEFAULT_THEME, resolveTheme, THEMES } from './themes/index.js';
+import { PREVIEW_SURFACES, renderThemePreview } from './themes/preview.js';
 import { dashboardView, reportsView } from './staff-ui.js';
 import { copyLabelsView, memberCardsView } from './print-ui.js';
 import { esc, icon, initials, shell, staffLayout, themeButton } from './ui.js';
@@ -32,7 +33,7 @@ const PROFILE_TAGS = {
 const layout = (cfg, user, active, title, subtitle, content) => staffLayout(cfg, user, active, title, subtitle, content, PROFILE_LABEL[cfg.profile], PROFILE_LOCKED);
 const profileCards = selected => `<div class="profilecards">${PROFILES.map(p => `<label class="profile-option"><input type="radio" name="profile" value="${p}"${p === selected ? ' checked' : ''}><span><strong>${PROFILE_LABEL[p]}</strong><p>${PROFILE_DESC[p]}</p><span class="chips" style="margin-top:9px">${PROFILE_TAGS[p].map(t => `<span class="badge">${t}</span>`).join('')}</span></span></label>`).join('')}</div>`;
 
-const themePicker = cfg => `<form class="card theme-picker" method="post" action="/pengaturan/tema"><fieldset><legend>Tema Tampilan</legend><p class="hint">Tema berlaku untuk seluruh instalasi. Data perpustakaan tidak berubah.</p>${THEMES.map(theme => `<label class="profile-option"><input type="radio" name="theme" value="${theme.id}"${theme === resolveTheme(cfg.theme) ? ' checked' : ''} required><span><strong>${theme.name}</strong><span class="hint theme-description">${theme.description}</span></span></label>`).join('')}</fieldset><button class="primary">Simpan Tema</button></form>`;
+const themePicker = cfg => `<form class="card theme-picker" method="post" action="/pengaturan/tema"><fieldset><legend>Tema Tampilan</legend><p class="hint">Tema berlaku untuk seluruh instalasi. Data perpustakaan tidak berubah.</p>${THEMES.map(theme => `<label class="profile-option"><input type="radio" name="theme" value="${theme.id}"${theme === resolveTheme(cfg.theme) ? ' checked' : ''} required><span><strong>${theme.name}</strong><span class="hint theme-description">${theme.description}</span></span></label>`).join('')}</fieldset><button class="primary">Simpan Tema</button> <a class="btn ghost" href="/pengaturan/pratinjau-tema">Pratinjau Tema</a></form>`;
 
 function trustedPost(c, publicOrigin) {
   const site = c.req.header('sec-fetch-site');
@@ -213,6 +214,37 @@ export function createApp(store = makeStore(), env = process.env) {
     <form method="post" action="/pengaturan/reset-jenis"><div class="field"><label for="newProfile">Jenis baru</label><select id="newProfile" name="newProfile" required><option value="" selected disabled>Pilih jenis baru</option>${PROFILES.filter(p => p !== g.cfg.profile).map(p => `<option value="${p}">${PROFILE_LABEL[p]}</option>`).join('')}</select></div>
     <div class="field"><label for="resetPassword">Kata sandi admin saat ini</label><input id="resetPassword" name="password" type="password" autocomplete="current-password" required></div><div class="field"><label class="confirm-reset"><input type="checkbox" name="confirm" value="yes" required> Saya mengonfirmasi perubahan jenis perpustakaan.</label></div><button class="primary">Reset Jenis Perpustakaan</button></form></details></div></div>
     <div>${themePicker(g.cfg)}<div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
+  });
+
+  // Slice 2 admin side-by-side preview: candidate built-in rendered against
+  // real installation data next to the active theme. Nothing is applied;
+  // draft packages arrive with slice 3, so the candidate is a built-in id.
+  app.get('/pengaturan/pratinjau-tema', async c => {
+    c.header('Cache-Control', 'no-store');
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const active = resolveTheme(g.cfg.theme);
+    const candidate = THEMES.find(theme => theme.id === c.req.query('theme')) ?? THEMES.find(theme => theme.id !== active.id) ?? active;
+    const surface = PREVIEW_SURFACES.includes(c.req.query('surface')) ? c.req.query('surface') : 'landing';
+    const surfaceLabel = { landing: 'Beranda', katalog: 'Katalog', login: 'Masuk Petugas' };
+    const links = THEMES.map(theme => `<a class="btn ${theme.id === candidate.id ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?theme=${theme.id}&surface=${surface}">${esc(theme.name)}</a>`).join(' ');
+    const surfaces = PREVIEW_SURFACES.map(name => `<a class="btn ${name === surface ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?theme=${candidate.id}&surface=${name}">${surfaceLabel[name]}</a>`).join(' ');
+    const frame = (theme, label) => `<section class="card"><h3>${label}: ${esc(theme.name)}</h3><iframe title="Pratinjau ${esc(theme.name)}" src="/pengaturan/pratinjau-tema/render?theme=${theme.id}&surface=${surface}" style="width:100%;height:720px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)"></iframe></section>`;
+    return c.html(layout(g.cfg, g.user, '/pengaturan', 'Pratinjau Tema', 'Bandingkan tema aktif dan calon tema dengan data asli perpustakaan ini. Pratinjau tidak menerapkan tema.', `<div class="card" style="margin-bottom:18px"><p class="hint">Calon tema</p><div class="action-row">${links}</div><p class="hint" style="margin-top:12px">Halaman</p><div class="action-row">${surfaces}</div></div><div class="grid2">${frame(active, 'Aktif')}${frame(candidate, 'Calon')}</div>`));
+  });
+  app.get('/pengaturan/pratinjau-tema/render', async c => {
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Frame-Options', 'SAMEORIGIN');
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const theme = THEMES.find(entry => entry.id === c.req.query('theme'));
+    if (!theme) return c.text('Tema tidak valid.', 400);
+    const snapshot = await store.circulationSnapshot();
+    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect(`/pengaturan/pratinjau-tema/render?theme=${theme.id}&surface=${encodeURIComponent(c.req.query('surface') || 'landing')}`);
+    const render = renderThemePreview(theme.package, {
+      surface: c.req.query('surface') || 'landing',
+      data: { cfg: g.cfg, profileLabel: PROFILE_LABEL[g.cfg.profile], items: catalogSnapshot(snapshot), memberCount: snapshot.members.length },
+    });
+    if (!render.ok) return c.text('Pratinjau tidak dapat dirender.', 422);
+    return c.html(render.html);
   });
   async function saveConfig(c, fields, { fence, cfg }) {
     try { await store.updateConfigFields(fields, fence, cfg.profile); }
