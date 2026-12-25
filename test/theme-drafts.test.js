@@ -136,3 +136,58 @@ test('admin draft flow: propose, preview, apply, builtin, rollback through route
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('concurrent approvals: exactly one wins, ledger intact; concurrent proposes lose nothing (Dot PR#35 P1)', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { FileStore } = await import('../src/store.js');
+  const dir = await mkdtemp(join(tmpdir(), 'pk-cas-'));
+  try {
+    const store = new FileStore(dir);
+    await store.install(
+      { installed: true, theme: 'editorial', libraryName: 'Perpus CAS', profile: 'school', appSecret: 'x'.repeat(32), sessionEpoch: 'epoch-1' },
+      'admin', 'scrypt:unused', { title: 'Demo', author: 'Demo', kind: 'demo' },
+    );
+    const fence = { gen: 0, sessionEpoch: 'epoch-1' };
+    const pkgA = senja();
+    const pkgB = senja(); pkgB.id = 'senja-dua'; pkgB.name = 'Senja Dua';
+    // Barrier-synchronized concurrent proposes: both drafts survive.
+    const [pa, pb] = await Promise.all([
+      store.transitionConfig(cfg => proposeDraft(cfg, pkgA, { by: 'admin', id: 'da' }), fence, 'school'),
+      store.transitionConfig(cfg => proposeDraft(cfg, pkgB, { by: 'admin', id: 'db' }), fence, 'school'),
+    ]);
+    expect(pa.ok && pb.ok).toBe(true);
+    expect(sanitizeDrafts(await store.getConfig()).map(d => d.id).sort()).toEqual(['da', 'db']);
+    // Two approvals of different drafts at the same expectedRevision:
+    // exactly one applies, the other gets STALE_REVISION, one ledger entry.
+    const results = await Promise.all([
+      store.transitionConfig(cfg => applyDraft(cfg, { draftId: 'da', digest: pa.draft.digest, expectedRevision: 0, by: 'admin' }), fence, 'school'),
+      store.transitionConfig(cfg => applyDraft(cfg, { draftId: 'db', digest: pb.draft.digest, expectedRevision: 0, by: 'admin' }), fence, 'school'),
+    ]);
+    expect(results.filter(r => r.ok)).toHaveLength(1);
+    expect(results.filter(r => r.code === 'STALE_REVISION')).toHaveLength(1);
+    const config = await store.getConfig();
+    expect(config.themeRevision).toBe(1);
+    expect(config.themeRevisions).toHaveLength(1);
+    expect(config.theme).toBe(config.themeRevisions[0].themeId);
+    expect(themeForConfig(config).id).toBe(config.theme);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('malformed restored revision metadata is dropped, settings never crash (Dot PR#35 P2)', async () => {
+  const { sanitizeRevisions } = await import('../src/themes/drafts.js');
+  const malformed = {
+    themeRevisions: [
+      { revision: 1, themeId: 'lontar', package: null, digest: { evil: true }, by: 'x', at: '2026-12-25', action: 'apply-builtin' },
+      { revision: 2, themeId: 'bukan-tema', package: null, digest: null, by: 'x', at: '2026-12-25', action: 'apply-builtin' },
+      { revision: 3, themeId: 'lontar', package: null, digest: null, by: 'x', at: '2026-12-25', action: 'rm -rf' },
+      { revision: 4, themeId: 'senja-pustaka', package: senja(), digest: 42, by: 'x', at: '2026-12-25', action: 'apply' },
+      { revision: 5, themeId: 'arunika', package: null, digest: null, by: 'admin', at: '2026-12-25', action: 'apply-builtin' },
+    ],
+  };
+  expect(sanitizeRevisions(malformed).map(r => r.revision)).toEqual([5]);
+  expect(rollbackRevision({ ...malformed, themeRevision: 5 }, { revision: 1, expectedRevision: 5, by: 'admin' }).code).toBe('REVISION_NOT_FOUND');
+});

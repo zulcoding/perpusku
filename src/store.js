@@ -106,6 +106,20 @@ export class FileStore {
   async updateConfigFields(fields, fence, expectedProfile) {
     await this.mutate(d => { d.config = mergeConfig(d.config, fields, expectedProfile); }, fence, fencesConfigWrites(fields));
   }
+  // Atomic read-modify-write on the current raw config: the transition
+  // validates against the locked/serialized config (not a stale snapshot)
+  // and its fields merge in the same write. Theme draft apply CAS depends
+  // on this (Dot PR#35 P1); profile/sessionEpoch stay on updateConfigFields.
+  async transitionConfig(transition, fence, expectedProfile) {
+    return this.mutate(d => {
+      const result = transition(structuredClone(d.config));
+      if (result?.fields) {
+        if (Object.hasOwn(result.fields, 'profile') || Object.hasOwn(result.fields, 'sessionEpoch')) throw new Error('transitionConfig cannot change profile or sessionEpoch');
+        d.config = mergeConfig(d.config, result.fields, expectedProfile);
+      }
+      return result;
+    }, fence);
+  }
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
   async listRecords() { return structuredClone((await this.load()).records); }
   async addRecord(r, fence) { return this.mutate(d => { const rec = { id: randomUUID(), ...r }; d.records.push(rec); return rec; }, fence); }
@@ -344,6 +358,20 @@ export class MySqlStore {
   async updateConfigFields(fields, fence, expectedProfile) {
     await this.fencedWrite(fence, fencesConfigWrites(fields), (conn, config) =>
       writeMysqlConfig(conn, 'main', mergeConfig(config, fields, expectedProfile)));
+  }
+  // Same atomic transition contract as FileStore: fencedWrite holds the
+  // config rows FOR UPDATE, so the transition sees the current raw config
+  // and commits or rolls back as one transaction (deadlock retry re-runs
+  // the transition against the unchanged config).
+  async transitionConfig(transition, fence, expectedProfile) {
+    return this.fencedWrite(fence, false, async (conn, config) => {
+      const result = transition(structuredClone(config));
+      if (result?.fields) {
+        if (Object.hasOwn(result.fields, 'profile') || Object.hasOwn(result.fields, 'sessionEpoch')) throw new Error('transitionConfig cannot change profile or sessionEpoch');
+        await writeMysqlConfig(conn, 'main', mergeConfig(config, result.fields, expectedProfile));
+      }
+      return result;
+    });
   }
   async findAdmin(u) { const [r] = await (await this.db()).query('SELECT username, password_hash AS passwordHash FROM admins WHERE username=?', [u]); return r[0] || null; }
   async listRecords() { const [r] = await (await this.db()).query(`${SELECT_RECORDS} ORDER BY title`); return r.map(recordRow); }

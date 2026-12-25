@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { validateThemePackage, RENDERER_VERSION } from './package.js';
+import { validateThemePackage, BUILTIN_THEME_IDS, RENDERER_VERSION } from './package.js';
 
 // MCP slice 3 (design v2.3 §6): immutable theme drafts + admin approval.
 // A draft is a validated package pinned by digest; applying it is an
@@ -40,20 +40,33 @@ function usablePackage(pkg, digest) {
   return validateThemePackage(pkg).ok;
 }
 
+const DIGEST_RE = /^[a-f0-9]{64}$/;
+const REVISION_ACTIONS = new Set(['apply', 'apply-builtin', 'rollback']);
+
 export function sanitizeDrafts(cfg) {
   if (!Array.isArray(cfg?.themeDrafts)) return [];
   return cfg.themeDrafts
     .filter(d => isRecord(d) && shortStr(d.id, 64) && shortStr(d.by, 128) && shortStr(d.at, 40)
+      && typeof d.digest === 'string' && DIGEST_RE.test(d.digest)
       && d.rendererVersion === RENDERER_VERSION && usablePackage(d.package, d.digest))
     .slice(0, MAX_THEME_DRAFTS);
 }
 
+// Strict whitelist (Dot PR#35 P2): a restored backup with malformed
+// revision metadata (non-string digest, unknown action/theme) must be
+// dropped, never reach the settings panel or rollback. Built-in entries
+// carry package:null + digest:null + a registered built-in id; custom
+// entries must digest-match a valid package whose id is the themeId.
 export function sanitizeRevisions(cfg) {
   if (!Array.isArray(cfg?.themeRevisions)) return [];
   return cfg.themeRevisions
     .filter(r => isRecord(r) && Number.isInteger(r.revision) && r.revision >= 1
-      && shortStr(r.themeId, 64) && shortStr(r.by, 128) && shortStr(r.at, 40)
-      && (r.package === null || usablePackage(r.package, r.digest)))
+      && shortStr(r.by, 128) && shortStr(r.at, 40) && REVISION_ACTIONS.has(r.action)
+      && (r.package === null
+        ? r.digest === null && BUILTIN_THEME_IDS.includes(r.themeId)
+        : typeof r.digest === 'string' && DIGEST_RE.test(r.digest)
+          && isRecord(r.package) && r.themeId === r.package.id
+          && usablePackage(r.package, r.digest)))
     .slice(-MAX_THEME_REVISIONS);
 }
 

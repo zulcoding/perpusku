@@ -30,6 +30,13 @@ async function characterizeStore(open) {
 
   const { gen } = await store.getConfigSnapshot();
   await store.updateConfigFields({ address: 'Jl. Uji' }, gen, config.profile);
+  // Atomic config transition (theme CAS): transition sees current raw
+  // config under the store lock; concurrent increments lose nothing.
+  const increments = await Promise.all([1, 2, 3].map(() =>
+    store.transitionConfig(cfg => ({ fields: { themeRevision: (cfg.themeRevision || 0) + 1 } }), gen, config.profile)));
+  expect(increments).toHaveLength(3);
+  expect((await store.getConfig()).themeRevision).toBe(3);
+  await expect(store.transitionConfig(() => ({ fields: { profile: 'small' } }), gen, config.profile)).rejects.toThrow('cannot change profile');
   const fence = { gen, sessionEpoch: config.sessionEpoch };
   const fields = { title: 'Dua Eksemplar', author: 'Penulis', kind: 'book', copies: 2, documentUrl: 'https://example.org/dua.pdf' };
   const record = await store.addRecord(fields, fence);
@@ -62,7 +69,7 @@ async function characterizeStore(open) {
   const snapshot = await reopened.circulationSnapshot();
   expect({ ...snapshot, records: recordsById(snapshot.records) }).toEqual({ records, members: [member], loans: [returned], revision });
   const backup = await reopened.exportAll();
-  expect({ ...backup, records: recordsById(backup.records) }).toEqual({ config: { ...config, address: 'Jl. Uji' }, records, members: [member], loans: [returned],
+  expect({ ...backup, records: recordsById(backup.records) }).toEqual({ config: { ...config, address: 'Jl. Uji', themeRevision: 3 }, records, members: [member], loans: [returned],
     admins: [{ id: backup.admins[0]?.id, username: 'admin', passwordHash }] });
   expect(typeof backup.admins[0].id).toBe('string');
 

@@ -278,6 +278,17 @@ export function createApp(store = makeStore(), env = process.env) {
     }
     return c.redirect('/pengaturan');
   }
+  // Theme transitions run inside the store's atomic config lock against
+  // the current raw config (Dot PR#35 P1): checking expectedRevision on
+  // the guard snapshot alone let two concurrent approvals both win.
+  async function saveTransition(c, transition, { fence, cfg }) {
+    try { return await store.transitionConfig(transition, fence, cfg.profile); }
+    catch (e) {
+      if (e.code === 'PROFILE_LOCKED') return { error: c.text(PROFILE_LOCKED, 409) };
+      if (e.code === 'STALE') return { error: c.text(STALE_CONFIG, 409) };
+      throw e;
+    }
+  }
   app.post('/pengaturan', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;
     const f = await c.req.parseBody({ all: true });
@@ -296,7 +307,8 @@ export function createApp(store = makeStore(), env = process.env) {
     const f = await c.req.parseBody({ all: true }).catch(() => null);
     const theme = THEMES.find(theme => theme.id === f?.theme);
     if (!theme) return c.text('Tema tidak valid.', 400);
-    return saveConfig(c, applyBuiltin(g.cfg, theme.id, { by: g.user }).fields, g);
+    const result = await saveTransition(c, cfg => applyBuiltin(cfg, theme.id, { by: g.user }), g);
+    return result.error ?? c.redirect('/pengaturan');
   });
   // Slice 3: draft propose/apply/delete/rollback. All admin-guarded and
   // behind the CSRF middleware; apply/rollback are CAS-bound to the theme
@@ -309,31 +321,34 @@ export function createApp(store = makeStore(), env = process.env) {
     if (typeof f?.package !== 'string' || f.package.length > 70000) return c.text('Paket tema tidak valid.', 400);
     let pkg;
     try { pkg = JSON.parse(f.package); } catch { return c.text('Paket tema bukan JSON yang valid.', 400); }
-    const result = proposeDraft(g.cfg, pkg, { by: g.user });
+    const result = await saveTransition(c, cfg => proposeDraft(cfg, pkg, { by: g.user }), g);
+    if (result.error) return result.error;
     if (!result.ok) return c.text(`Paket tema ditolak: ${result.errors.slice(0, 8).map(e => `${e.path} (${e.code})`).join(', ')}`, 422);
-    if (!result.fields) return c.redirect('/pengaturan');
-    return saveConfig(c, result.fields, g);
+    return c.redirect('/pengaturan');
   });
   app.post('/pengaturan/tema/draf/terapkan', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;
     const f = await c.req.parseBody({ all: true }).catch(() => null);
-    const result = applyDraft(g.cfg, { draftId: f?.draftId, digest: f?.digest, expectedRevision: Number(f?.expectedRevision), by: g.user });
+    const result = await saveTransition(c, cfg => applyDraft(cfg, { draftId: f?.draftId, digest: f?.digest, expectedRevision: Number(f?.expectedRevision), by: g.user }), g);
+    if (result.error) return result.error;
     if (!result.ok) return c.text(result.code === 'STALE_REVISION' ? STALE_CONFIG : 'Draf tema tidak ditemukan atau berubah.', result.code === 'STALE_REVISION' ? 409 : 404);
-    return saveConfig(c, result.fields, g);
+    return c.redirect('/pengaturan');
   });
   app.post('/pengaturan/tema/draf/hapus', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;
     const f = await c.req.parseBody({ all: true }).catch(() => null);
-    const result = deleteDraft(g.cfg, f?.draftId);
+    const result = await saveTransition(c, cfg => deleteDraft(cfg, f?.draftId), g);
+    if (result.error) return result.error;
     if (!result.ok) return c.text('Draf tema tidak ditemukan.', 404);
-    return saveConfig(c, result.fields, g);
+    return c.redirect('/pengaturan');
   });
   app.post('/pengaturan/tema/rollback', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;
     const f = await c.req.parseBody({ all: true }).catch(() => null);
-    const result = rollbackRevision(g.cfg, { revision: Number(f?.revision), expectedRevision: Number(f?.expectedRevision), by: g.user });
+    const result = await saveTransition(c, cfg => rollbackRevision(cfg, { revision: Number(f?.revision), expectedRevision: Number(f?.expectedRevision), by: g.user }), g);
+    if (result.error) return result.error;
     if (!result.ok) return c.text(result.code === 'STALE_REVISION' ? STALE_CONFIG : 'Revisi tema tidak ditemukan.', result.code === 'STALE_REVISION' ? 409 : 404);
-    return saveConfig(c, result.fields, g);
+    return c.redirect('/pengaturan');
   });
   app.post('/pengaturan/reset-jenis', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;

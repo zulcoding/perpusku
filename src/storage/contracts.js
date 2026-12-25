@@ -29,6 +29,7 @@
  * @property {(config: InstalledConfig, username: string, passwordHash: string, demo: DemoRecord) => Promise<boolean>} install
  * @property {(username: string) => Promise<AdminCredentials|null>} findAdmin
  * @property {(fields: Partial<StoreConfig>, fence?: WriteFence, expectedProfile?: LibraryProfile) => Promise<void>} updateConfigFields
+ * @property {(transition: (config: StoreConfig) => {fields?: Partial<StoreConfig>}, fence?: WriteFence, expectedProfile?: LibraryProfile) => Promise<any>} transitionConfig Atomic read-modify-write: transition runs against the current raw config under the store lock/transaction; returned fields merge in the same write. Cannot change profile/sessionEpoch.
  */
 
 /**
@@ -61,7 +62,7 @@
 
 /** @type {readonly (keyof Store)[]} */
 const requiredMethods = [
-  'ready', 'getConfig', 'getConfigSnapshot', 'install', 'findAdmin', 'updateConfigFields',
+  'ready', 'getConfig', 'getConfigSnapshot', 'install', 'findAdmin', 'updateConfigFields', 'transitionConfig',
   'listRecords', 'addRecord', 'importRecords',
   'circulationSnapshot', 'createMember', 'checkout', 'checkin',
   'exportAll', 'importAll'
