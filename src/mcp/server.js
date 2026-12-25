@@ -4,6 +4,8 @@ import { renderThemePreview, PREVIEW_SURFACES } from '../themes/preview.js';
 import { proposeDraft, sanitizeDrafts, themeRevisionOf } from '../themes/drafts.js';
 import { authenticateToken, tokenActor } from './tokens.js';
 import { isDemoRecord } from '../demo-record.js';
+import { publicIdFor } from '../catalog-ui.js';
+import { validDocumentUrl } from '../book-import.js';
 
 // MCP slice 4: stdio transport, theme tools only, propose-only. The model
 // can read design context, validate, preview (fixture data), and propose
@@ -60,7 +62,7 @@ const TOOLS = [
   },
   {
     name: 'search_catalog', scope: 'catalog:read',
-    description: 'Search catalog titles (public fields + availability counts only, no member/loan data). Paginated, max 50 per page.',
+    description: 'Search catalog titles by title/author/publisher/ISBN/classification/category (public fields + availability counts only, no member/loan data). Ids are opaque public ids. Paginated, max 50 per page.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -73,7 +75,7 @@ const TOOLS = [
   },
   {
     name: 'get_record', scope: 'catalog:read',
-    description: 'One catalog record by id, public fields + availability counts only.',
+    description: 'One catalog record by opaque public id (from search_catalog or the OPAC URL), public fields + availability counts only. Raw staff record/copy codes are not accepted.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', maxLength: 64 } }, required: ['id'], additionalProperties: false },
   },
   {
@@ -91,6 +93,15 @@ const TOOLS = [
 const text = value => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] });
 const toolError = message => ({ ...text(message), isError: true });
 const builtinSummary = theme => ({ id: theme.id, name: theme.name, description: theme.description, layout: theme.layout, builtin: true });
+
+const wibMonthFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit' });
+// 'YYYY-MM' in Asia/Jakarta; invalid dates map to '' and never match.
+const wibMonth = value => {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = Object.fromEntries(wibMonthFormat.formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}`;
+};
 
 export function createMcpHandler({ store, token, now = () => new Date() }) {
   async function authenticate() {
@@ -166,14 +177,25 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         }
         // Allowlist projection: exactly the OPAC-public fields plus copy
         // availability counts. Member/loan rows never leave this handler.
+        // The id is the opaque OPAC public id (keyed hash), never the raw
+        // record id: staff copy codes are `<recordId>:<n>`, so returning
+        // the raw id would let a catalog token enumerate every copy code
+        // (Mia PR#37 P2, same hole OPAC closed in PR#29). documentUrl is
+        // re-validated like OPAC render; legacy/restored values that are
+        // not plain https become null, never handed to the model raw.
+        // Non-books are not loanable in OPAC, so availability is 0.
         const project = record => ({
-          id: record.id, title: record.title, author: record.author,
+          id: publicIdFor(cfg.appSecret || '', record.id),
+          title: record.title, author: record.author,
+          kind: record.kind ?? null,
           year: record.year ?? null, publisher: record.publisher ?? null,
           isbn: record.isbn ?? null, category: record.category ?? null,
           classification: record.classification ?? null,
-          documentUrl: record.documentUrl ?? null,
+          documentUrl: validDocumentUrl(record.documentUrl) || null,
           copies: record.copies ?? 1,
-          availableCopies: Math.max(0, (record.copies ?? 1) - (activeByRecord.get(record.id) || 0)),
+          availableCopies: record.kind === 'book'
+            ? Math.max(0, (record.copies ?? 1) - (activeByRecord.get(record.id) || 0))
+            : 0,
         });
         const catalog = snapshot.records.filter(record => !isDemoRecord(record));
         if (name === 'library_stats') {
@@ -186,23 +208,33 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
             activeLoans: active.length,
             overdueLoans: active.filter(loan => Date.parse(loan.dueAt) < at).length,
             memberCount: snapshot.members.length,
-            loansThisMonth: snapshot.loans.filter(loan => {
-              const loaned = new Date(loan.loanedAt); const current = now();
-              return loaned.getUTCFullYear() === current.getUTCFullYear() && loaned.getUTCMonth() === current.getUTCMonth();
-            }).length,
+            totalLoans: snapshot.loans.length,
+            // Library month is Asia/Jakarta (WIB), not UTC: a loan in the
+            // first 7 hours of a WIB month belongs to that month.
+            loansThisMonth: snapshot.loans.filter(loan => wibMonth(loan.loanedAt) === wibMonth(now())).length,
           });
         }
         if (name === 'get_record') {
-          const record = catalog.find(r => r.id === args.id);
+          // Resolve OPAC-public ids only, over the OPAC-public catalog
+          // (demo excluded). Raw staff ids, ids of non-public records,
+          // and missing ids all return the identical error: no
+          // enumeration oracle distinguishing them.
+          const record = typeof args.id === 'string'
+            ? catalog.find(r => publicIdFor(cfg.appSecret || '', r.id) === args.id)
+            : undefined;
           return record ? text(project(record)) : toolError('record not found');
         }
         const query = typeof args.query === 'string' ? args.query.trim().toLowerCase().slice(0, 200) : '';
         const limit = Math.min(50, Math.max(1, Number.isInteger(args.limit) ? args.limit : 20));
         const offset = Math.max(0, Number.isInteger(args.offset) ? args.offset : 0);
         const matches = catalog
-          .filter(record => !query || [record.title, record.author, record.isbn, record.category]
+          .filter(record => !query || [record.title, record.author, record.publisher, record.isbn, record.classification, record.category]
             .some(field => typeof field === 'string' && field.toLowerCase().includes(query)))
-          .sort((a, b) => String(a.title).localeCompare(String(b.title), 'id'));
+          // Stable total order (title, author, public id) so equal titles
+          // cannot repeat or vanish across pages.
+          .sort((a, b) => String(a.title).localeCompare(String(b.title), 'id')
+            || String(a.author ?? '').localeCompare(String(b.author ?? ''), 'id')
+            || publicIdFor(cfg.appSecret || '', a.id).localeCompare(publicIdFor(cfg.appSecret || '', b.id)));
         return text({ total: matches.length, offset, limit, records: matches.slice(offset, offset + limit).map(project) });
       }
       case 'propose_theme': {
