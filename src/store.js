@@ -56,6 +56,15 @@ export function validateBackup(d) {
   if (c.installed !== true || !str(c.libraryName) || !PROFILES.includes(c.profile) || !str(c.appSecret) || c.appSecret.length < 32) throw new Error('invalid backup config');
   for (const key of ['address', 'hours', 'phone', 'email', 'adminName', 'adminRole', 'adminEmail', 'circulationRevision', 'theme'])
     if (c[key] !== undefined && typeof c[key] !== 'string') throw new Error('invalid backup config field');
+  // Theme draft/revision state (slice 3) is re-validated + digest-checked
+  // at render/apply time; backup validation only bounds its shape/size so
+  // a hostile backup cannot bloat config. Invalid entries never render.
+  for (const key of ['themeDrafts', 'themeRevisions'])
+    if (c[key] !== undefined && (!Array.isArray(c[key]) || c[key].length > 20)) throw new Error('invalid backup theme state');
+  if (c.activeThemePackage !== undefined && c.activeThemePackage !== null
+    && (typeof c.activeThemePackage !== 'object' || Array.isArray(c.activeThemePackage))) throw new Error('invalid backup theme state');
+  if (c.activeThemeDigest !== undefined && c.activeThemeDigest !== null && typeof c.activeThemeDigest !== 'string') throw new Error('invalid backup theme state');
+  if (c.themeRevision !== undefined && (!Number.isInteger(c.themeRevision) || c.themeRevision < 0)) throw new Error('invalid backup theme state');
   if (d.admins.length < 1) throw new Error('invalid backup: no admin');
   const uniq = (arr, k) => new Set(arr.map(x => x[k])).size === arr.length;
   if (!uniq(d.admins, 'id') || !uniq(d.admins, 'username') || !uniq(d.records, 'id')) throw new Error('invalid backup: duplicate ids');

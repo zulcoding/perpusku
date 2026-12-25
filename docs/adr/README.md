@@ -27,3 +27,4 @@ Minor implementation details do not require an ADR. A decision does when it chan
 - [ADR-0011: Code 128 print labels and member cards](0011-code128-print-labels.md)
 - [ADR-0012: Theme package schema, validator, and renderer decoupling (MCP slice 1)](0012-theme-package-mcp-slice1.md)
 - [ADR-0013: Theme preview renderer (MCP slice 2)](0013-theme-preview-renderer-mcp-slice2.md)
+- [ADR-0014: Theme draft store and admin approval (MCP slice 3)](0014-theme-draft-approval-mcp-slice3.md)

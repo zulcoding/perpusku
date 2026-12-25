@@ -10,7 +10,8 @@ import { addBookPanel, bookDetail, catalogSnapshot, catalogView, publicCatalog, 
 import { ddcClassOf } from './ddc-ui.js';
 import { landingPage } from './landing-ui.js';
 import { loginError, loginPage } from './login-ui.js';
-import { DEFAULT_THEME, resolveTheme, THEMES } from './themes/index.js';
+import { DEFAULT_THEME, resolveTheme, THEMES, withConfigTheme } from './themes/index.js';
+import { applyBuiltin, applyDraft, deleteDraft, proposeDraft, rollbackRevision, sanitizeDrafts, sanitizeRevisions, themeRevisionOf } from './themes/drafts.js';
 import { PREVIEW_SURFACES, renderThemePreview } from './themes/preview.js';
 import { dashboardView, reportsView } from './staff-ui.js';
 import { copyLabelsView, memberCardsView } from './print-ui.js';
@@ -34,6 +35,18 @@ const layout = (cfg, user, active, title, subtitle, content) => staffLayout(cfg,
 const profileCards = selected => `<div class="profilecards">${PROFILES.map(p => `<label class="profile-option"><input type="radio" name="profile" value="${p}"${p === selected ? ' checked' : ''}><span><strong>${PROFILE_LABEL[p]}</strong><p>${PROFILE_DESC[p]}</p><span class="chips" style="margin-top:9px">${PROFILE_TAGS[p].map(t => `<span class="badge">${t}</span>`).join('')}</span></span></label>`).join('')}</div>`;
 
 const themePicker = cfg => `<form class="card theme-picker" method="post" action="/pengaturan/tema"><fieldset><legend>Tema Tampilan</legend><p class="hint">Tema berlaku untuk seluruh instalasi. Data perpustakaan tidak berubah.</p>${THEMES.map(theme => `<label class="profile-option"><input type="radio" name="theme" value="${theme.id}"${theme === resolveTheme(cfg.theme) ? ' checked' : ''} required><span><strong>${theme.name}</strong><span class="hint theme-description">${theme.description}</span></span></label>`).join('')}</fieldset><button class="primary">Simpan Tema</button> <a class="btn ghost" href="/pengaturan/pratinjau-tema">Pratinjau Tema</a></form>`;
+
+// Slice 3 draft approval panel: paste-JSON propose (proves the MCP flow
+// before transport), immutable drafts pinned by digest, apply/rollback
+// bound to the theme revision shown here (CAS in drafts.js).
+const themeDraftsPanel = cfg => {
+  const revision = themeRevisionOf(cfg);
+  const drafts = sanitizeDrafts(cfg);
+  const revisions = sanitizeRevisions(cfg).slice().reverse();
+  const draftRows = drafts.map(d => `<div class="switch-row"><span><strong>${esc(d.package.name)}</strong><small>${esc(d.package.id)} · digest ${esc(d.digest.slice(0, 12))}… · oleh ${esc(d.by)} · ${esc(d.at.slice(0, 10))}</small></span><span class="action-row"><a class="btn ghost" href="/pengaturan/pratinjau-tema?draft=${encodeURIComponent(d.id)}">Pratinjau</a><form method="post" action="/pengaturan/tema/draf/terapkan"><input type="hidden" name="draftId" value="${esc(d.id)}"><input type="hidden" name="digest" value="${esc(d.digest)}"><input type="hidden" name="expectedRevision" value="${revision}"><button class="primary">Terapkan</button></form><form method="post" action="/pengaturan/tema/draf/hapus"><input type="hidden" name="draftId" value="${esc(d.id)}"><button class="ghost">Hapus</button></form></span></div>`).join('');
+  const revisionRows = revisions.map(r => `<div class="switch-row"><span><strong>Revisi ${r.revision}: ${esc(r.themeId)}</strong><small>${esc(r.action)} · oleh ${esc(r.by)} · ${esc(r.at.slice(0, 10))}${r.digest ? ` · digest ${esc(r.digest.slice(0, 12))}…` : ''}</small></span>${r.revision === revision ? '<span class="badge">Aktif</span>' : `<form method="post" action="/pengaturan/tema/rollback"><input type="hidden" name="revision" value="${r.revision}"><input type="hidden" name="expectedRevision" value="${revision}"><button class="ghost">Kembali ke revisi ini</button></form>`}</div>`).join('');
+  return `<div class="card" style="margin-top:18px"><div class="section-head"><h3>Draf Tema (MCP)</h3></div><p class="hint">Tempel paket tema <span class="mono">perpusku-theme/1</span> dari model/AI. Draf tidak mengubah tampilan sampai admin menerapkannya. Revisi tema saat ini: ${revision}.</p><form method="post" action="/pengaturan/tema/draf"><div class="field"><label for="themePackage">Paket tema (JSON)</label><textarea id="themePackage" name="package" rows="6" required maxlength="70000" placeholder='{"schema":"perpusku-theme/1",...}'></textarea></div><button class="primary">Simpan sebagai Draf</button></form>${drafts.length ? `<div style="margin-top:18px">${draftRows}</div>` : '<p class="hint" style="margin-top:12px">Belum ada draf tema.</p>'}${revisions.length ? `<div style="margin-top:18px"><p class="hint">Riwayat revisi tema</p>${revisionRows}</div>` : ''}</div>`;
+};
 
 function trustedPost(c, publicOrigin) {
   const site = c.req.header('sec-fetch-site');
@@ -74,8 +87,8 @@ export function createApp(store = makeStore(), env = process.env) {
   }
   async function sessionUser(c) { return userForConfig(c, await store.getConfig()); }
   async function sessionSnapshot(c) {
-    const { config: cfg, gen } = await store.getConfigSnapshot();
-    return { cfg, user: userForConfig(c, cfg), fence: { gen, sessionEpoch: cfg.sessionEpoch } };
+    const { config, gen } = await store.getConfigSnapshot();
+    return { cfg: withConfigTheme(config), user: userForConfig(c, config), fence: { gen, sessionEpoch: config.sessionEpoch } };
   }
   async function guard(c) {
     const g = await sessionSnapshot(c);
@@ -113,7 +126,8 @@ export function createApp(store = makeStore(), env = process.env) {
   });
   app.get('/login', async c => {
     c.header('Cache-Control', 'no-store');
-    const cfg = await store.getConfig(); if (!cfg.installed) return c.redirect('/install');
+    const raw = await store.getConfig(); if (!raw.installed) return c.redirect('/install');
+    const cfg = withConfigTheme(raw);
     const signedOut = c.req.query('keluar') === '1' && !userForConfig(c, cfg);
     return c.html(loginPage(cfg, { signedOut }));
   });
@@ -121,7 +135,7 @@ export function createApp(store = makeStore(), env = process.env) {
     const f = await c.req.parseBody();
     const { config, gen } = await store.getConfigSnapshot();
     const admin = await store.findAdmin(String(f.username || ''));
-    if (!config.installed || !admin || !verifyPw(String(f.password || ''), admin.passwordHash)) return loginError(c, config);
+    if (!config.installed || !admin || !verifyPw(String(f.password || ''), admin.passwordHash)) return loginError(c, withConfigTheme(config));
     if ((await store.getConfigSnapshot()).gen !== gen) return c.text('Pengaturan sesi berubah. Coba masuk lagi.', 409);
     setCookie(c, 'session', `${Buffer.from(admin.username).toString('base64url')}.${signSession(config, admin.username)}`, sessionCookie(c));
     return c.redirect('/');
@@ -145,9 +159,10 @@ export function createApp(store = makeStore(), env = process.env) {
   });
   app.get('/', async c => {
     c.header('Cache-Control', 'no-store');
-    const cfg = await store.getConfig();
-    if (!cfg.installed) return c.redirect('/install');
-    const user = userForConfig(c, cfg);
+    const raw = await store.getConfig();
+    if (!raw.installed) return c.redirect('/install');
+    const user = userForConfig(c, raw);
+    const cfg = withConfigTheme(raw);
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect('/');
     if (!user) return c.html(landingPage(cfg, PROFILE_LABEL[cfg.profile], catalogSnapshot(snapshot), snapshot.members.length));
@@ -156,9 +171,10 @@ export function createApp(store = makeStore(), env = process.env) {
   });
   app.get('/katalog', async c => {
     c.header('Cache-Control', 'no-store');
-    const cfg = await store.getConfig();
-    if (!cfg.installed) return c.redirect('/install');
-    const user = userForConfig(c, cfg);
+    const raw = await store.getConfig();
+    if (!raw.installed) return c.redirect('/install');
+    const user = userForConfig(c, raw);
+    const cfg = withConfigTheme(raw);
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect(`/katalog${new URL(c.req.url).search}`);
     const catalog = catalogView(catalogSnapshot(snapshot), c.req.query(), !!user, cfg.appSecret);
@@ -170,9 +186,10 @@ export function createApp(store = makeStore(), env = process.env) {
   });
   app.get('/katalog/:id', async c => {
     c.header('Cache-Control', 'no-store');
-    const cfg = await store.getConfig();
-    if (!cfg.installed) return c.redirect('/install');
-    const user = userForConfig(c, cfg);
+    const raw = await store.getConfig();
+    if (!raw.installed) return c.redirect('/install');
+    const user = userForConfig(c, raw);
+    const cfg = withConfigTheme(raw);
     const snapshot = await store.circulationSnapshot();
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect(`/katalog/${encodeURIComponent(c.req.param('id'))}`);
     const items = catalogSnapshot(snapshot);
@@ -213,7 +230,7 @@ export function createApp(store = makeStore(), env = process.env) {
     <details style="margin-top:18px"><summary>Reset Jenis Perpustakaan</summary><p class="text2">Reset hanya mengubah jenis. Koleksi, anggota, riwayat pinjaman, akun admin, dan pengaturan lainnya tetap tersimpan.</p>
     <form method="post" action="/pengaturan/reset-jenis"><div class="field"><label for="newProfile">Jenis baru</label><select id="newProfile" name="newProfile" required><option value="" selected disabled>Pilih jenis baru</option>${PROFILES.filter(p => p !== g.cfg.profile).map(p => `<option value="${p}">${PROFILE_LABEL[p]}</option>`).join('')}</select></div>
     <div class="field"><label for="resetPassword">Kata sandi admin saat ini</label><input id="resetPassword" name="password" type="password" autocomplete="current-password" required></div><div class="field"><label class="confirm-reset"><input type="checkbox" name="confirm" value="yes" required> Saya mengonfirmasi perubahan jenis perpustakaan.</label></div><button class="primary">Reset Jenis Perpustakaan</button></form></details></div></div>
-    <div>${themePicker(g.cfg)}<div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
+    <div>${themePicker(g.cfg)}${themeDraftsPanel(g.cfg)}<div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
   });
 
   // Slice 2 admin side-by-side preview: candidate built-in rendered against
@@ -223,22 +240,28 @@ export function createApp(store = makeStore(), env = process.env) {
     c.header('Cache-Control', 'no-store');
     const g = await guard(c); if (g.redirect) return g.redirect;
     const active = resolveTheme(g.cfg.theme);
-    const candidate = THEMES.find(theme => theme.id === c.req.query('theme')) ?? THEMES.find(theme => theme.id !== active.id) ?? active;
+    const draft = sanitizeDrafts(g.cfg).find(d => d.id === c.req.query('draft'));
+    const candidate = draft ? { id: draft.package.id, name: draft.package.name, draftId: draft.id }
+      : THEMES.find(theme => theme.id === c.req.query('theme')) ?? THEMES.find(theme => theme.id !== active.id) ?? active;
+    const candidateQuery = candidate.draftId ? `draft=${encodeURIComponent(candidate.draftId)}` : `theme=${candidate.id}`;
     const surface = PREVIEW_SURFACES.includes(c.req.query('surface')) ? c.req.query('surface') : 'landing';
     const surfaceLabel = { landing: 'Beranda', katalog: 'Katalog', login: 'Masuk Petugas' };
     const links = THEMES.map(theme => `<a class="btn ${theme.id === candidate.id ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?theme=${theme.id}&surface=${surface}">${esc(theme.name)}</a>`).join(' ');
-    const surfaces = PREVIEW_SURFACES.map(name => `<a class="btn ${name === surface ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?theme=${candidate.id}&surface=${name}">${surfaceLabel[name]}</a>`).join(' ');
-    const frame = (theme, label) => `<section class="card"><h3>${label}: ${esc(theme.name)}</h3><iframe title="Pratinjau ${esc(theme.name)}" src="/pengaturan/pratinjau-tema/render?theme=${theme.id}&surface=${surface}" style="width:100%;height:720px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)"></iframe></section>`;
-    return c.html(layout(g.cfg, g.user, '/pengaturan', 'Pratinjau Tema', 'Bandingkan tema aktif dan calon tema dengan data asli perpustakaan ini. Pratinjau tidak menerapkan tema.', `<div class="card" style="margin-bottom:18px"><p class="hint">Calon tema</p><div class="action-row">${links}</div><p class="hint" style="margin-top:12px">Halaman</p><div class="action-row">${surfaces}</div></div><div class="grid2">${frame(active, 'Aktif')}${frame(candidate, 'Calon')}</div>`));
+    const surfaces = PREVIEW_SURFACES.map(name => `<a class="btn ${name === surface ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?${candidateQuery}&surface=${name}">${surfaceLabel[name]}</a>`).join(' ');
+    const frame = (theme, label, query) => `<section class="card"><h3>${label}: ${esc(theme.name)}</h3><iframe title="Pratinjau ${esc(theme.name)}" src="/pengaturan/pratinjau-tema/render?${query}&surface=${surface}" style="width:100%;height:720px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)"></iframe></section>`;
+    return c.html(layout(g.cfg, g.user, '/pengaturan', 'Pratinjau Tema', 'Bandingkan tema aktif dan calon tema dengan data asli perpustakaan ini. Pratinjau tidak menerapkan tema.', `<div class="card" style="margin-bottom:18px"><p class="hint">Calon tema</p><div class="action-row">${links}</div><p class="hint" style="margin-top:12px">Halaman</p><div class="action-row">${surfaces}</div></div><div class="grid2">${frame(active, 'Aktif', active.package && !THEMES.some(t => t.id === active.id) ? 'active=1' : `theme=${active.id}`)}${frame(candidate, 'Calon', candidateQuery)}</div>`));
   });
   app.get('/pengaturan/pratinjau-tema/render', async c => {
     c.header('Cache-Control', 'no-store');
     c.header('X-Frame-Options', 'SAMEORIGIN');
     const g = await guard(c); if (g.redirect) return g.redirect;
-    const theme = THEMES.find(entry => entry.id === c.req.query('theme'));
+    const draft = sanitizeDrafts(g.cfg).find(d => d.id === c.req.query('draft'));
+    const theme = draft ? { id: draft.package.id, package: draft.package }
+      : c.req.query('active') === '1' ? resolveTheme(g.cfg.theme)
+      : THEMES.find(entry => entry.id === c.req.query('theme'));
     if (!theme) return c.text('Tema tidak valid.', 400);
     const snapshot = await store.circulationSnapshot();
-    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect(`/pengaturan/pratinjau-tema/render?theme=${theme.id}&surface=${encodeURIComponent(c.req.query('surface') || 'landing')}`);
+    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect(`/pengaturan/pratinjau-tema/render?${draft ? `draft=${encodeURIComponent(draft.id)}` : c.req.query('active') === '1' ? 'active=1' : `theme=${theme.id}`}&surface=${encodeURIComponent(c.req.query('surface') || 'landing')}`);
     const render = renderThemePreview(theme.package, {
       surface: c.req.query('surface') || 'landing',
       data: { cfg: g.cfg, profileLabel: PROFILE_LABEL[g.cfg.profile], items: catalogSnapshot(snapshot), memberCount: snapshot.members.length },
@@ -273,7 +296,44 @@ export function createApp(store = makeStore(), env = process.env) {
     const f = await c.req.parseBody({ all: true }).catch(() => null);
     const theme = THEMES.find(theme => theme.id === f?.theme);
     if (!theme) return c.text('Tema tidak valid.', 400);
-    return saveConfig(c, { theme: theme.id }, g);
+    return saveConfig(c, applyBuiltin(g.cfg, theme.id, { by: g.user }).fields, g);
+  });
+  // Slice 3: draft propose/apply/delete/rollback. All admin-guarded and
+  // behind the CSRF middleware; apply/rollback are CAS-bound to the theme
+  // revision the admin saw, so a stale page gets 409 instead of applying
+  // over a newer decision. The model never reaches these routes (slice 4
+  // MCP gets propose-only); approval is always a human admin POST.
+  app.post('/pengaturan/tema/draf', async c => {
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const f = await c.req.parseBody({ all: true }).catch(() => null);
+    if (typeof f?.package !== 'string' || f.package.length > 70000) return c.text('Paket tema tidak valid.', 400);
+    let pkg;
+    try { pkg = JSON.parse(f.package); } catch { return c.text('Paket tema bukan JSON yang valid.', 400); }
+    const result = proposeDraft(g.cfg, pkg, { by: g.user });
+    if (!result.ok) return c.text(`Paket tema ditolak: ${result.errors.slice(0, 8).map(e => `${e.path} (${e.code})`).join(', ')}`, 422);
+    if (!result.fields) return c.redirect('/pengaturan');
+    return saveConfig(c, result.fields, g);
+  });
+  app.post('/pengaturan/tema/draf/terapkan', async c => {
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const f = await c.req.parseBody({ all: true }).catch(() => null);
+    const result = applyDraft(g.cfg, { draftId: f?.draftId, digest: f?.digest, expectedRevision: Number(f?.expectedRevision), by: g.user });
+    if (!result.ok) return c.text(result.code === 'STALE_REVISION' ? STALE_CONFIG : 'Draf tema tidak ditemukan atau berubah.', result.code === 'STALE_REVISION' ? 409 : 404);
+    return saveConfig(c, result.fields, g);
+  });
+  app.post('/pengaturan/tema/draf/hapus', async c => {
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const f = await c.req.parseBody({ all: true }).catch(() => null);
+    const result = deleteDraft(g.cfg, f?.draftId);
+    if (!result.ok) return c.text('Draf tema tidak ditemukan.', 404);
+    return saveConfig(c, result.fields, g);
+  });
+  app.post('/pengaturan/tema/rollback', async c => {
+    const g = await guard(c); if (g.redirect) return g.redirect;
+    const f = await c.req.parseBody({ all: true }).catch(() => null);
+    const result = rollbackRevision(g.cfg, { revision: Number(f?.revision), expectedRevision: Number(f?.expectedRevision), by: g.user });
+    if (!result.ok) return c.text(result.code === 'STALE_REVISION' ? STALE_CONFIG : 'Revisi tema tidak ditemukan.', result.code === 'STALE_REVISION' ? 409 : 404);
+    return saveConfig(c, result.fields, g);
   });
   app.post('/pengaturan/reset-jenis', async c => {
     const g = await guard(c); if (g.redirect) return g.redirect;

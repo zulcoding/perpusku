@@ -77,6 +77,7 @@ test('settings picker switches all three presentations without changing data or 
   expect((await app.request('/pengaturan/tema?theme=arunika', auth(cookie))).status).toBe(404);
   expect(await store.exportAll()).toEqual(data);
 
+  let expectedRevision = 0;
   for (const theme of ['arunika', 'lontar', 'editorial']) {
     const save = await app.request('/pengaturan/tema', post({ theme, libraryName: 'Tidak boleh berubah', profile: 'pemda' }, cookie, { 'sec-fetch-site': 'same-origin' }));
     expect(save.status).toBe(302);
@@ -84,7 +85,17 @@ test('settings picker switches all three presentations without changing data or 
     const settings = await get('/pengaturan', theme, auth(cookie), reopen());
     expect(settings).toContain(`name="theme" value="${theme}" checked`);
     expect([...settings.matchAll(/name="theme" value="([^"]+)"/g)].map(match => match[1])).toEqual(['editorial', 'lontar', 'arunika']);
-    expect(await store.exportAll()).toEqual({ ...data, config: { ...data.config, theme } });
+    // Slice 3: picker also appends a theme revision ledger entry and
+    // clears any custom package; library data itself is untouched.
+    expectedRevision++;
+    const exported = await store.exportAll();
+    const { themeRevision, themeRevisions, activeThemePackage, activeThemeDigest, ...restConfig } = exported.config;
+    expect({ ...exported, config: restConfig }).toEqual({ ...data, config: { ...data.config, theme } });
+    expect(themeRevision).toBe(expectedRevision);
+    expect(themeRevisions).toHaveLength(expectedRevision);
+    expect(themeRevisions.at(-1)).toMatchObject({ revision: expectedRevision, themeId: theme, package: null, action: 'apply-builtin' });
+    expect(activeThemePackage).toBeNull();
+    expect(activeThemeDigest).toBeNull();
     expect(await readCatalog(theme)).toBe(originalCatalog);
     await readLanding(theme);
     expect(await get('/login', theme)).toContain(theme === 'editorial' ? '<h1>Masuk Petugas</h1>' : '<h2>Masuk Petugas</h2>');

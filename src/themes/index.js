@@ -2,6 +2,7 @@ import { arunika } from './arunika.js';
 import { editorial } from './editorial.js';
 import { lontar } from './lontar.js';
 import { validateThemePackage } from './package.js';
+import { activeCustomPackage } from './drafts.js';
 
 export const DEFAULT_THEME = editorial;
 export const THEMES = Object.freeze([editorial, lontar, arunika]);
@@ -43,3 +44,22 @@ export function ephemeralTheme(pkg) {
 // Rendering decisions read the package, not the theme identity: a user theme
 // with the same block variants renders through the same paths as a built-in.
 export const heroVariant = theme => theme.package.blocks.hero.variant;
+
+// Slice 3: the theme an installation config actually renders. A custom
+// package only counts when it re-validates and digest-matches right now
+// (activeCustomPackage); a tampered/restored config falls back to the
+// built-in named by cfg.theme, never to raw stored data.
+export function themeForConfig(cfg) {
+  const pkg = activeCustomPackage(cfg ?? {});
+  return pkg ? ephemeralTheme(pkg) : resolveTheme(cfg?.theme);
+}
+
+// Mint a validated custom theme into a cfg copy so every existing
+// cfg.theme render path (shell/landing/katalog/login/layout) uses it
+// unchanged. Built-ins stay as their id string: resolveTheme deliberately
+// distrusts plain theme objects, and built-in overrides must not be lost
+// through the ephemeral (override-free) wrapper.
+export function withConfigTheme(cfg) {
+  const pkg = activeCustomPackage(cfg ?? {});
+  return pkg ? { ...cfg, theme: ephemeralTheme(pkg) } : cfg;
+}
