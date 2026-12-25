@@ -3,6 +3,7 @@ import { THEME_SCHEMA, RENDERER_VERSION, validateThemePackage } from '../themes/
 import { renderThemePreview, PREVIEW_SURFACES } from '../themes/preview.js';
 import { proposeDraft, sanitizeDrafts, themeRevisionOf } from '../themes/drafts.js';
 import { authenticateToken, tokenActor } from './tokens.js';
+import { isDemoRecord } from '../demo-record.js';
 
 // MCP slice 4: stdio transport, theme tools only, propose-only. The model
 // can read design context, validate, preview (fixture data), and propose
@@ -56,6 +57,29 @@ const TOOLS = [
       },
       required: ['package'], additionalProperties: false,
     },
+  },
+  {
+    name: 'search_catalog', scope: 'catalog:read',
+    description: 'Search catalog titles (public fields + availability counts only, no member/loan data). Paginated, max 50 per page.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', maxLength: 200 },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_record', scope: 'catalog:read',
+    description: 'One catalog record by id, public fields + availability counts only.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', maxLength: 64 } }, required: ['id'], additionalProperties: false },
+  },
+  {
+    name: 'library_stats', scope: 'reports:read',
+    description: 'Aggregate counts only: titles, copies, availability, active/overdue loans, member count. No names or per-member data.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'propose_theme', scope: 'theme:propose',
@@ -131,6 +155,55 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         });
         if (!render.ok) return toolError(JSON.stringify({ ok: false, errors: render.errors }));
         return text({ ok: true, surface: render.surface, mode: render.mode, themeId: render.themeId, bytes: render.bytes, html: render.html });
+      }
+      case 'search_catalog':
+      case 'get_record':
+      case 'library_stats': {
+        const snapshot = await store.circulationSnapshot();
+        const activeByRecord = new Map();
+        for (const loan of snapshot.loans) {
+          if (loan.returnedAt === null) activeByRecord.set(loan.recordId, (activeByRecord.get(loan.recordId) || 0) + 1);
+        }
+        // Allowlist projection: exactly the OPAC-public fields plus copy
+        // availability counts. Member/loan rows never leave this handler.
+        const project = record => ({
+          id: record.id, title: record.title, author: record.author,
+          year: record.year ?? null, publisher: record.publisher ?? null,
+          isbn: record.isbn ?? null, category: record.category ?? null,
+          classification: record.classification ?? null,
+          documentUrl: record.documentUrl ?? null,
+          copies: record.copies ?? 1,
+          availableCopies: Math.max(0, (record.copies ?? 1) - (activeByRecord.get(record.id) || 0)),
+        });
+        const catalog = snapshot.records.filter(record => !isDemoRecord(record));
+        if (name === 'library_stats') {
+          const at = now().getTime();
+          const active = snapshot.loans.filter(loan => loan.returnedAt === null);
+          return text({
+            totalTitles: catalog.length,
+            totalCopies: catalog.reduce((sum, r) => sum + (r.copies ?? 1), 0),
+            availableCopies: catalog.reduce((sum, r) => sum + project(r).availableCopies, 0),
+            activeLoans: active.length,
+            overdueLoans: active.filter(loan => Date.parse(loan.dueAt) < at).length,
+            memberCount: snapshot.members.length,
+            loansThisMonth: snapshot.loans.filter(loan => {
+              const loaned = new Date(loan.loanedAt); const current = now();
+              return loaned.getUTCFullYear() === current.getUTCFullYear() && loaned.getUTCMonth() === current.getUTCMonth();
+            }).length,
+          });
+        }
+        if (name === 'get_record') {
+          const record = catalog.find(r => r.id === args.id);
+          return record ? text(project(record)) : toolError('record not found');
+        }
+        const query = typeof args.query === 'string' ? args.query.trim().toLowerCase().slice(0, 200) : '';
+        const limit = Math.min(50, Math.max(1, Number.isInteger(args.limit) ? args.limit : 20));
+        const offset = Math.max(0, Number.isInteger(args.offset) ? args.offset : 0);
+        const matches = catalog
+          .filter(record => !query || [record.title, record.author, record.isbn, record.category]
+            .some(field => typeof field === 'string' && field.toLowerCase().includes(query)))
+          .sort((a, b) => String(a.title).localeCompare(String(b.title), 'id'));
+        return text({ total: matches.length, offset, limit, records: matches.slice(offset, offset + limit).map(project) });
       }
       case 'propose_theme': {
         // Transition re-validates against current config under the store

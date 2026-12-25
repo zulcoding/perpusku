@@ -50,7 +50,7 @@ test('protocol handshake, tool list has no apply/patron tools', async () => {
     expect(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
     const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const names = list.result.tools.map(t => t.name);
-    expect(names).toEqual(['get_design_context', 'list_themes', 'get_theme', 'validate_theme', 'preview_theme', 'propose_theme']);
+    expect(names).toEqual(['get_design_context', 'list_themes', 'get_theme', 'validate_theme', 'preview_theme', 'search_catalog', 'get_record', 'library_stats', 'propose_theme']);
     expect(names.some(n => /apply|rollback|delete|member|loan|catalog_write/.test(n))).toBe(false);
     expect((await handle({ jsonrpc: '2.0', id: 3, method: 'nope' })).error.code).toBe(-32601);
   } finally {
@@ -335,4 +335,46 @@ test('bounded stdin lines: oversize discarded, next line intact (Mia PR#36 P3)',
     .toEqual([{ line: 'a'.repeat(16) }, { tooLarge: true }, { line: 'c' }]);
   // Oversize at EOF without newline still reports once.
   expect(await collect(['x'.repeat(100)])).toEqual([{ tooLarge: true }]);
+});
+
+test('slice5 read tools: opt-in scopes, public projection, aggregate stats, no PII', async () => {
+  const { dir, store, token, fence } = await fixture();
+  try {
+    const book = await store.addRecord(
+      { title: 'Laskar Pelangi', author: 'Andrea Hirata', year: 2005, isbn: '9793062797', category: 'Fiksi', copies: 2, documentUrl: 'https://example.org/lp.pdf', kind: 'book' },
+      fence,
+    );
+    await store.addRecord({ title: 'Bumi Manusia', author: 'Pramoedya', copies: 1, kind: 'book' }, fence);
+    const { revision } = await store.circulationSnapshot();
+    const member = await store.createMember({ code: 'AG-001', name: 'Nama Rahasia Anggota' }, revision);
+    const afterMember = await store.circulationSnapshot();
+    const { randomUUID } = await import('node:crypto');
+    await store.checkout({ loanId: randomUUID(), memberId: member.id, recordId: book.id, copyNumber: 1, copyVersion: 0 }, afterMember.revision, fence);
+    // Default theme token cannot read catalog/stats.
+    const themeHandle = createMcpHandler({ store, token });
+    expect((await call(themeHandle, 'search_catalog', {})).result.isError).toBe(true);
+    expect((await call(themeHandle, 'library_stats')).result.isError).toBe(true);
+    const catalogToken = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Katalog', scopes: ['catalog:read', 'reports:read'] }), fence, 'school');
+    const handle = createMcpHandler({ store, token: catalogToken.plaintext });
+    const search = payload(await call(handle, 'search_catalog', { query: 'pelangi' }));
+    expect(search.total).toBe(1);
+    expect(search.records[0]).toMatchObject({ title: 'Laskar Pelangi', copies: 2, availableCopies: 1 });
+    const all = payload(await call(handle, 'search_catalog', { limit: 500 }));
+    expect(all.limit).toBe(50);
+    expect(all.total).toBe(2); // demo record excluded
+    expect(JSON.stringify(all)).not.toContain('Nama Rahasia');
+    expect(JSON.stringify(all)).not.toContain('AG-001');
+    const record = payload(await call(handle, 'get_record', { id: book.id }));
+    expect(record.documentUrl).toBe('https://example.org/lp.pdf');
+    expect((await call(handle, 'get_record', { id: 'nope' })).result.isError).toBe(true);
+    const stats = payload(await call(handle, 'library_stats'));
+    expect(stats).toMatchObject({ totalTitles: 2, totalCopies: 3, availableCopies: 2, activeLoans: 1, overdueLoans: 0, memberCount: 1, loansThisMonth: 1 });
+    expect(JSON.stringify(stats)).not.toContain('Nama Rahasia');
+    // Catalog token cannot propose themes.
+    expect((await call(handle, 'propose_theme', { package: senja() })).result.isError).toBe(true);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
 });
