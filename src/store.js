@@ -56,6 +56,15 @@ export function validateBackup(d) {
   if (c.installed !== true || !str(c.libraryName) || !PROFILES.includes(c.profile) || !str(c.appSecret) || c.appSecret.length < 32) throw new Error('invalid backup config');
   for (const key of ['address', 'hours', 'phone', 'email', 'adminName', 'adminRole', 'adminEmail', 'circulationRevision', 'theme'])
     if (c[key] !== undefined && typeof c[key] !== 'string') throw new Error('invalid backup config field');
+  // Theme draft/revision state (slice 3) is re-validated + digest-checked
+  // at render/apply time; backup validation only bounds its shape/size so
+  // a hostile backup cannot bloat config. Invalid entries never render.
+  for (const key of ['themeDrafts', 'themeRevisions'])
+    if (c[key] !== undefined && (!Array.isArray(c[key]) || c[key].length > 20)) throw new Error('invalid backup theme state');
+  if (c.activeThemePackage !== undefined && c.activeThemePackage !== null
+    && (typeof c.activeThemePackage !== 'object' || Array.isArray(c.activeThemePackage))) throw new Error('invalid backup theme state');
+  if (c.activeThemeDigest !== undefined && c.activeThemeDigest !== null && typeof c.activeThemeDigest !== 'string') throw new Error('invalid backup theme state');
+  if (c.themeRevision !== undefined && (!Number.isInteger(c.themeRevision) || c.themeRevision < 0)) throw new Error('invalid backup theme state');
   if (d.admins.length < 1) throw new Error('invalid backup: no admin');
   const uniq = (arr, k) => new Set(arr.map(x => x[k])).size === arr.length;
   if (!uniq(d.admins, 'id') || !uniq(d.admins, 'username') || !uniq(d.records, 'id')) throw new Error('invalid backup: duplicate ids');
@@ -96,6 +105,20 @@ export class FileStore {
   async getConfig() { return (await this.getConfigSnapshot()).config; }
   async updateConfigFields(fields, fence, expectedProfile) {
     await this.mutate(d => { d.config = mergeConfig(d.config, fields, expectedProfile); }, fence, fencesConfigWrites(fields));
+  }
+  // Atomic read-modify-write on the current raw config: the transition
+  // validates against the locked/serialized config (not a stale snapshot)
+  // and its fields merge in the same write. Theme draft apply CAS depends
+  // on this (Dot PR#35 P1); profile/sessionEpoch stay on updateConfigFields.
+  async transitionConfig(transition, fence, expectedProfile) {
+    return this.mutate(d => {
+      const result = transition(structuredClone(d.config));
+      if (result?.fields) {
+        if (Object.hasOwn(result.fields, 'profile') || Object.hasOwn(result.fields, 'sessionEpoch')) throw new Error('transitionConfig cannot change profile or sessionEpoch');
+        d.config = mergeConfig(d.config, result.fields, expectedProfile);
+      }
+      return result;
+    }, fence);
   }
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
   async listRecords() { return structuredClone((await this.load()).records); }
@@ -335,6 +358,20 @@ export class MySqlStore {
   async updateConfigFields(fields, fence, expectedProfile) {
     await this.fencedWrite(fence, fencesConfigWrites(fields), (conn, config) =>
       writeMysqlConfig(conn, 'main', mergeConfig(config, fields, expectedProfile)));
+  }
+  // Same atomic transition contract as FileStore: fencedWrite holds the
+  // config rows FOR UPDATE, so the transition sees the current raw config
+  // and commits or rolls back as one transaction (deadlock retry re-runs
+  // the transition against the unchanged config).
+  async transitionConfig(transition, fence, expectedProfile) {
+    return this.fencedWrite(fence, false, async (conn, config) => {
+      const result = transition(structuredClone(config));
+      if (result?.fields) {
+        if (Object.hasOwn(result.fields, 'profile') || Object.hasOwn(result.fields, 'sessionEpoch')) throw new Error('transitionConfig cannot change profile or sessionEpoch');
+        await writeMysqlConfig(conn, 'main', mergeConfig(config, result.fields, expectedProfile));
+      }
+      return result;
+    });
   }
   async findAdmin(u) { const [r] = await (await this.db()).query('SELECT username, password_hash AS passwordHash FROM admins WHERE username=?', [u]); return r[0] || null; }
   async listRecords() { const [r] = await (await this.db()).query(`${SELECT_RECORDS} ORDER BY title`); return r.map(recordRow); }
