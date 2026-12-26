@@ -96,7 +96,16 @@ function editorialSections({ title, items, featured, stats, facts, hours, secret
 
 // Section renderers keyed by hero variant from the theme package, never by
 // theme id: a user package with variant "editorial" renders editorial sections.
-const sectionRenderers = new Map([['editorial', editorialSections], ['shelf', lontarSections], ['floating-books', arunikaSections]]);
+// Every validator-accepted hero variant must render (Astra 2026-12-26
+// P1: minimal/split packages passed proposal+approval then 500'd the
+// public homepage). minimal/split reuse editorial/arunika section
+// builders until dedicated renderers land; unknown variants fall back
+// to editorial instead of throwing.
+const sectionRenderers = new Map([
+  ['editorial', editorialSections], ['shelf', lontarSections],
+  ['floating-books', arunikaSections], ['minimal', editorialSections],
+  ['split', arunikaSections],
+]);
 
 export function landingPage(cfg, profileLabel, items, memberCount) {
   items = publicItems(items);
@@ -105,7 +114,7 @@ export function landingPage(cfg, profileLabel, items, memberCount) {
   const featured = [...items].sort((a, b) => yearOrder(a.record, b.record)).slice(0, theme.package.blocks.featured.count);
   const facts = [['Jam layanan', cfg.hours, 'clock'], ['Alamat', cfg.address, 'pin'], ['Telepon', cfg.phone, 'phone'], ['Email', cfg.email, 'mail']].filter(([, value]) => value);
   const variant = heroVariant(theme);
-  const sections = sectionRenderers.get(variant)({ title: cfg.libraryName, profileLabel, items, featured, stats, facts, hours: String(cfg.hours ?? '').trim(), secret: cfg.appSecret });
+  const sections = (sectionRenderers.get(variant) ?? editorialSections)({ title: cfg.libraryName, profileLabel, items, featured, stats, facts, hours: String(cfg.hours ?? '').trim(), secret: cfg.appSecret });
   const body = theme.package.order.map(block => sections[block] ?? '').join('');
   const landing = `<main class="wrap content${variant === 'editorial' ? ' editorial-home' : ''}" id="content" data-landing="${theme.id}">${body}</main>`;
   return shell(cfg.libraryName, siteFrame(publicHeader(cfg, '/'), `${landing}${publicFooter(cfg, variant === 'editorial' ? profileLabel : undefined)}`), cfg.theme);
