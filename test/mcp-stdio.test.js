@@ -576,7 +576,7 @@ test('slice6 Dot fixes: selector conflict, checkin inference, atomic receipt rep
   }
 });
 
-test('slice6 ledger eviction retains checkin receipts longest (Mia P2-2)', async () => {
+test('slice6 ledger eviction is FIFO, newest receipt survives (Astra P1)', async () => {
   const { dir, store, fence } = await fixture();
   try {
     const book = await store.addRecord({ title: 'Buku Evict', author: 'X', copies: 1, kind: 'book' }, fence);
@@ -599,8 +599,9 @@ test('slice6 ledger eviction retains checkin receipts longest (Mia P2-2)', async
     expect(loan.ok).toBe(true);
     const ledger = (await store.getConfig()).mcpLedger;
     expect(ledger).toHaveLength(1000);
-    expect(ledger.some(e => e.kind === 'checkin' && e.result.loanId === 'old-return')).toBe(true);
-    expect(ledger.some(e => e.id === hex(100))).toBe(false);
+    // FIFO: oldest entry evicted regardless of kind, fresh receipt kept.
+    expect(ledger.some(e => e.result.loanId === 'old-return')).toBe(false);
+    expect(ledger.at(-1).result.loanId).toBe(loan.loanId);
   } finally {
     const { rm } = await import('node:fs/promises');
     await rm(dir, { recursive: true, force: true });
@@ -686,6 +687,63 @@ test('slice6 token revoked mid-call stops checkout and checkin writes (Mia delta
     const blockedIn = await call(handle3, 'checkin', { loanId: loan.loanId, idempotencyKey: 'revoke-in-001' });
     expect(blockedIn.result.isError).toBe(true);
     expect((await store.circulationSnapshot()).loans[0].returnedAt).toBeNull();
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('slice6 Astra fixes: malformed args rejected, saturated ledger, restore-race read', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const book = await store.addRecord({ title: 'Buku Astra', author: 'X', copies: 2, kind: 'book' }, fence);
+    const { revision } = await store.circulationSnapshot();
+    await store.createMember({ code: 'AG-001', name: 'Dewi' }, revision);
+    const circ = await store.transitionConfig(
+      cfg => createToken(cfg, { label: 'Meja', scopes: ['catalog:read', 'circulation:write'] }), fence, 'school');
+    const handle = createMcpHandler({ store, token: circ.plaintext });
+    // Malformed dryRun string must not become a real checkout.
+    for (const bad of [
+      { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'astra-bad-001', dryRun: 'true' },
+      { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'astra-bad-002', copyNumber: '2' },
+      { memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'astra-bad-003', surprise: true },
+      { memberCode: 42, copyCode: `${book.id}:1`, idempotencyKey: 'astra-bad-004' },
+    ]) {
+      expect((await call(handle, 'checkout', bad)).result.isError).toBe(true);
+    }
+    expect((await store.circulationSnapshot()).loans).toHaveLength(0);
+    expect((await store.getConfig()).mcpLedger ?? []).toHaveLength(0);
+    // Saturated all-checkin ledger: fresh checkout receipt survives,
+    // same-key different-payload still conflicts.
+    const hex = n => n.toString(16).padStart(64, '0');
+    await store.transitionConfig(() => ({
+      fields: {
+        mcpLedger: Array.from({ length: 1000 }, (_, i) => ({
+          id: hex(20000 + i), digest: hex(30000 + i), kind: 'checkin', result: {}, at: '2026-01-01T00:00:00.000Z',
+        })),
+      },
+    }), fence, 'school');
+    const loan = payload(await call(handle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'astra-sat-001',
+    }));
+    expect(loan.ok).toBe(true);
+    const conflict = await call(handle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${book.id}:2`, idempotencyKey: 'astra-sat-001',
+    });
+    expect(conflict.result.isError).toBe(true);
+    expect(conflict.result.content[0].text).toContain('409');
+    expect((await store.circulationSnapshot()).loans).toHaveLength(1);
+    // Restore/revoke landing mid-lookup: sensitive read must not leak.
+    const racing = Object.create(store);
+    racing.circulationSnapshot = async (...args) => {
+      const snap = await store.circulationSnapshot(...args);
+      await store.transitionConfig(cfg => revokeToken(cfg, circ.entry.id), fence, 'school');
+      return snap;
+    };
+    const racingHandle = createMcpHandler({ store: racing, token: circ.plaintext });
+    const leaked = await call(racingHandle, 'lookup_member', { code: 'AG-001' });
+    expect(leaked.result.isError).toBe(true);
+    expect(leaked.result.content[0].text).not.toContain('Dewi');
   } finally {
     const { rm } = await import('node:fs/promises');
     await rm(dir, { recursive: true, force: true });

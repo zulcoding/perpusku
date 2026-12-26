@@ -154,6 +154,33 @@ const wibMonth = value => {
   return `${parts.year}-${parts.month}`;
 };
 
+// Server-boundary schema enforcement for circulation tools (Astra PR#39
+// P1): model-generated arguments are untrusted; a malformed dryRun or
+// copyNumber must be rejected, never coerced into a real transaction or
+// an inferred copy. Unknown fields are rejected too.
+const CIRCULATION_ARGS = {
+  lookup_member: { code: ['string', 64] },
+  lookup_copy: { copyCode: ['string', 200], recordId: ['string', 64], copyNumber: ['integer', 1] },
+  checkout: {
+    memberCode: ['string', 64], copyCode: ['string', 200], recordId: ['string', 64],
+    copyNumber: ['integer', 1], idempotencyKey: ['string', 128], dryRun: ['boolean'],
+  },
+  checkin: { loanId: ['string', 64], idempotencyKey: ['string', 128], dryRun: ['boolean'] },
+};
+function validateCirculationArgs(name, args) {
+  const spec = CIRCULATION_ARGS[name];
+  if (!spec) return null;
+  for (const [key, value] of Object.entries(args)) {
+    const rule = spec[key];
+    if (!rule) return `unknown argument: ${key}`;
+    const [type, bound] = rule;
+    if (type === 'string' && (typeof value !== 'string' || value.length > bound)) return `invalid argument: ${key}`;
+    if (type === 'integer' && (!Number.isInteger(value) || value < bound)) return `invalid argument: ${key}`;
+    if (type === 'boolean' && typeof value !== 'boolean') return `invalid argument: ${key}`;
+  }
+  return null;
+}
+
 export function createMcpHandler({ store, token, now = () => new Date() }) {
   async function authenticate() {
     const cfg = await store.getConfig();
@@ -176,11 +203,20 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
     const tool = TOOLS.find(t => t.name === name);
     if (!tool) return toolError(`unknown tool: ${name}`);
     if (!args || typeof args !== 'object' || Array.isArray(args)) return toolError('arguments must be an object');
+    const invalid = validateCirculationArgs(name, args);
+    if (invalid) return toolError(invalid);
     const { cfg, entry } = await authenticate();
     if (!entry) return toolError('unauthorized: pairing token missing, expired, or revoked');
     if (!entry.scopes.includes(tool.scope)) return toolError(`forbidden: token lacks scope ${tool.scope}`);
     await touchLastUsed(entry);
     const actor = tokenActor(entry);
+    // Bind sensitive desk reads to the snapshot: re-authenticate against
+    // fresh config after the snapshot so a restore/revocation landing
+    // mid-call cannot leak post-restore member data (Astra PR#39 P1).
+    const stillAuthorized = async () => {
+      const fresh = await store.getConfig();
+      return authenticateToken(fresh, token, { now: now() })?.scopes.includes(tool.scope) === true;
+    };
     const ownDrafts = () => sanitizeDrafts(cfg).filter(d => d.by === actor);
 
     switch (name) {
@@ -292,6 +328,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         const snapshot = await store.circulationSnapshot();
         const member = snapshot.members.find(m => m.code === normalizeMemberCode(args.code));
         if (!member) return toolError('member not found');
+        if (!await stillAuthorized()) return toolError('unauthorized: pairing token missing, expired, or revoked');
         const active = snapshot.loans.filter(l => l.memberId === member.id && l.returnedAt === null);
         return text({
           code: member.code, name: member.name,
@@ -314,6 +351,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         const { record, copyNumber } = resolved;
         if (copyNumber === null) return text({ title: record.title, copyNumber: null, available: true, loan: null });
         const loan = snapshot.loans.find(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
+        if (!await stillAuthorized()) return toolError('unauthorized: pairing token missing, expired, or revoked');
         return text({
           title: record.title, copyNumber, available: !loan,
           loan: loan ? {
@@ -343,7 +381,16 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         if (name === 'checkin') {
           const loan = snapshot.loans.find(l => l.id === payload.loanId);
           if (!loan) return toolError('loan not found');
-          if (loan.returnedAt !== null) return toolError('loan already returned');
+          if (loan.returnedAt !== null) {
+            // Overlapping identical retry may have committed after our
+            // config read; receipt is authoritative (Astra PR#39 P2).
+            if (!dryRun) {
+              const prior = ledgerLookup(await store.getConfig(), actor, key, digest);
+              if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
+              if (prior?.conflict) return toolError('409 idempotency key already used with a different payload');
+            }
+            return toolError('loan already returned');
+          }
           if (dryRun) return text({ ok: true, dryRun: true, ...loanProjection(loan, snapshot) });
           try {
             const outcome = await store.checkin(loan.id, snapshot.revision, undefined, {
@@ -365,7 +412,14 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           if (!member) return toolError('member not found');
           if (copyNumber === null) return toolError('no copy available');
           const busy = snapshot.loans.some(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
-          if (busy) return toolError('copy is on loan');
+          if (busy) {
+            if (!dryRun) {
+              const prior = ledgerLookup(await store.getConfig(), actor, key, digest);
+              if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
+              if (prior?.conflict) return toolError('409 idempotency key already used with a different payload');
+            }
+            return toolError('copy is on loan');
+          }
           if (dryRun) {
             return text({ ok: true, dryRun: true, memberCode: member.code, title: record.title, copyNumber, dueAt: new Date(now().getTime() + 14 * 86_400_000).toISOString() });
           }
