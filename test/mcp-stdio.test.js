@@ -749,3 +749,120 @@ test('slice6 Astra fixes: malformed args rejected, saturated ledger, restore-rac
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('slice6 Dot delta5: auth fence on dry/negative exits, inferred-copy retry receipt', async () => {
+  const { dir, store, fence } = await fixture();
+  try {
+    const book = await store.addRecord({ title: 'Buku Fence', author: 'X', copies: 2, kind: 'book' }, fence);
+    const solo = await store.addRecord({ title: 'Buku Solo', author: 'Y', copies: 1, kind: 'book' }, fence);
+    await store.addRecord({ title: 'Buku Idle', author: 'Z', copies: 1, kind: 'book' }, fence);
+    const { revision } = await store.circulationSnapshot();
+    await store.createMember({ code: 'AG-001', name: 'Dewi' }, revision);
+    const mkToken = async label => store.transitionConfig(
+      cfg => createToken(cfg, { label, scopes: ['catalog:read', 'circulation:write'] }), fence, 'school');
+    // Baseline loans: both copies of `book` out (ambiguous lookup_copy),
+    // solo's only copy out via inferred recordId checkout (last copy).
+    const base = await mkToken('Meja dasar');
+    const baseHandle = createMcpHandler({ store, token: base.plaintext });
+    const loan1 = payload(await call(baseHandle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${book.id}:1`, idempotencyKey: 'fence-out-001',
+    }));
+    await call(baseHandle, 'checkout', {
+      memberCode: 'AG-001', copyCode: `${book.id}:2`, idempotencyKey: 'fence-out-002',
+    });
+    const soloSearch = payload(await call(baseHandle, 'search_catalog', { query: 'Buku Solo' }));
+    const soloLoan = payload(await call(baseHandle, 'checkout', {
+      memberCode: 'AG-001', recordId: soloSearch.records[0].id, idempotencyKey: 'fence-solo-01',
+    }));
+    expect(soloLoan).toMatchObject({ ok: true, copyNumber: 1 });
+    const bookSearch = payload(await call(baseHandle, 'search_catalog', { query: 'Buku Fence' }));
+    const idleSearch = payload(await call(baseHandle, 'search_catalog', { query: 'Buku Idle' }));
+
+    // Revoke landing inside circulationSnapshot: every dry-run and
+    // negative/early exit must answer unauthorized with no data, never
+    // a preview, title, or existence oracle. Fresh token per case.
+    const racingHandle = async label => {
+      const circ = await mkToken(label);
+      const racing = Object.create(store);
+      // Delegate config reads/writes to the real store: Object.create
+      // alone would freeze FileStore's in-memory cache on first write.
+      racing.getConfig = () => store.getConfig();
+      racing.transitionConfig = (...args) => store.transitionConfig(...args);
+      racing.circulationSnapshot = async (...args) => {
+        const snap = await store.circulationSnapshot(...args);
+        await store.transitionConfig(cfg => revokeToken(cfg, circ.entry.id), fence, 'school');
+        return snap;
+      };
+      return createMcpHandler({ store: racing, token: circ.plaintext });
+    };
+    const cases = [
+      ['dry checkout', 'checkout', { memberCode: 'AG-001', copyCode: `${solo.id}:1`, dryRun: true }],
+      ['dry checkin', 'checkin', { loanId: loan1.loanId, dryRun: true }],
+      ['lookup missing member', 'lookup_member', { code: 'XX-404' }],
+      ['lookup ambiguous copy', 'lookup_copy', { recordId: bookSearch.records[0].id }],
+      ['lookup no-active copy', 'lookup_copy', { recordId: idleSearch.records[0].id }],
+      ['checkout unknown member', 'checkout', { memberCode: 'XX-404', copyCode: `${solo.id}:1`, idempotencyKey: 'fence-neg-001' }],
+    ];
+    for (const [label, tool, args] of cases) {
+      const res = await call(await racingHandle(label), tool, args);
+      expect(res.result.isError).toBe(true);
+      expect(res.result.content[0].text).toContain('unauthorized');
+      expect(res.result.content[0].text).not.toContain('Buku');
+      expect(res.result.content[0].text).not.toContain('Dewi');
+      expect(res.result.content[0].text).not.toContain(loan1.loanId);
+    }
+    // No writes from any fenced case.
+    expect((await store.circulationSnapshot()).loans.filter(l => l.returnedAt === null)).toHaveLength(3);
+
+    // Inferred-copy retry (P2): identical recordId-only checkout whose
+    // first config reads miss the receipt (committed after them) and
+    // whose snapshot therefore infers no copy — the authenticated
+    // fresh-ledger recheck must return the original receipt, not
+    // 'no copy available', and must not create a second loan.
+    const stripLedger = (onSnapshot) => {
+      const fake = Object.create(store);
+      fake.transitionConfig = (...args) => store.transitionConfig(...args);
+      let configReads = 0;
+      fake.getConfig = async () => {
+        configReads += 1;
+        const cfg = await store.getConfig();
+        return configReads <= 2 ? { ...cfg, mcpLedger: [] } : cfg;
+      };
+      if (onSnapshot) {
+        fake.circulationSnapshot = async (...args) => {
+          const snap = await store.circulationSnapshot(...args);
+          await onSnapshot();
+          return snap;
+        };
+      }
+      return fake;
+    };
+    const retry = payload(await call(
+      createMcpHandler({ store: stripLedger(), token: base.plaintext }),
+      'checkout',
+      { memberCode: 'AG-001', recordId: soloSearch.records[0].id, idempotencyKey: 'fence-solo-01' },
+    ));
+    expect(retry).toMatchObject({ ok: true, duplicate: true, loanId: soloLoan.loanId });
+    expect((await store.circulationSnapshot()).loans).toHaveLength(3);
+
+    // Same controlled ordering, but the token is revoked during the
+    // snapshot: the fresh-duplicate recheck must authenticate its
+    // config and refuse to disclose the receipt.
+    const fencedRetry = await call(
+      createMcpHandler({
+        store: stripLedger(() => store.transitionConfig(
+          cfg => revokeToken(cfg, base.entry.id), fence, 'school')),
+        token: base.plaintext,
+      }),
+      'checkout',
+      { memberCode: 'AG-001', recordId: soloSearch.records[0].id, idempotencyKey: 'fence-solo-01' },
+    );
+    expect(fencedRetry.result.isError).toBe(true);
+    expect(fencedRetry.result.content[0].text).toContain('unauthorized');
+    expect(fencedRetry.result.content[0].text).not.toContain(soloLoan.loanId);
+    expect((await store.circulationSnapshot()).loans).toHaveLength(3);
+  } finally {
+    const { rm } = await import('node:fs/promises');
+    await rm(dir, { recursive: true, force: true });
+  }
+});

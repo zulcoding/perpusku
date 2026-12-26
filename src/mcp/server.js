@@ -171,7 +171,7 @@ function validateCirculationArgs(name, args) {
   const spec = CIRCULATION_ARGS[name];
   if (!spec) return null;
   for (const [key, value] of Object.entries(args)) {
-    const rule = spec[key];
+    const rule = Object.hasOwn(spec, key) ? spec[key] : undefined;
     if (!rule) return `unknown argument: ${key}`;
     const [type, bound] = rule;
     if (type === 'string' && (typeof value !== 'string' || value.length > bound)) return `invalid argument: ${key}`;
@@ -213,10 +213,21 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
     // Bind sensitive desk reads to the snapshot: re-authenticate against
     // fresh config after the snapshot so a restore/revocation landing
     // mid-call cannot leak post-restore member data (Astra PR#39 P1).
-    const stillAuthorized = async () => {
-      const fresh = await store.getConfig();
-      return authenticateToken(fresh, token, { now: now() })?.scopes.includes(tool.scope) === true;
+    const authorizedIn = (current, scope = tool.scope) => {
+      if (!current?.installed) return false;
+      const auth = authenticateToken(current, token, { now: now() });
+      return auth?.id === entry.id && auth.scopes.includes(scope);
     };
+    // Fresh config only when the same token identity is still authorized
+    // in it; receipt rechecks must authenticate the config they read
+    // receipts from, never disclose from an unauthenticated fresh read
+    // (Dot PR#39 delta5 P1).
+    const authorizedFreshConfig = async () => {
+      const fresh = await store.getConfig();
+      return authorizedIn(fresh) ? fresh : null;
+    };
+    const stillAuthorized = async () => (await authorizedFreshConfig()) !== null;
+    const unauthorized = () => toolError('unauthorized: pairing token missing, expired, or revoked');
     const ownDrafts = () => sanitizeDrafts(cfg).filter(d => d.by === actor);
 
     switch (name) {
@@ -326,9 +337,12 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
       }
       case 'lookup_member': {
         const snapshot = await store.circulationSnapshot();
+        // Fence before any return, including negative ones: a revoke or
+        // restore landing during the snapshot must not turn into an
+        // existence oracle (Dot PR#39 delta5 P1).
+        if (!await stillAuthorized()) return unauthorized();
         const member = snapshot.members.find(m => m.code === normalizeMemberCode(args.code));
         if (!member) return toolError('member not found');
-        if (!await stillAuthorized()) return toolError('unauthorized: pairing token missing, expired, or revoked');
         const active = snapshot.loans.filter(l => l.memberId === member.id && l.returnedAt === null);
         return text({
           code: member.code, name: member.name,
@@ -344,6 +358,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
       }
       case 'lookup_copy': {
         const snapshot = await store.circulationSnapshot();
+        if (!await stillAuthorized()) return unauthorized();
         const resolved = resolveCopy(snapshot, cfg, args, { forCheckin: true });
         if (resolved?.conflict) return toolError('conflicting copy identifiers: send exactly one of copyCode or recordId, with a consistent copyNumber');
         if (!resolved) return toolError('copy not found');
@@ -351,7 +366,6 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         const { record, copyNumber } = resolved;
         if (copyNumber === null) return text({ title: record.title, copyNumber: null, available: true, loan: null });
         const loan = snapshot.loans.find(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
-        if (!await stillAuthorized()) return toolError('unauthorized: pairing token missing, expired, or revoked');
         return text({
           title: record.title, copyNumber, available: !loan,
           loan: loan ? {
@@ -372,30 +386,39 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           ? { tool: name, memberCode: normalizeMemberCode(args.memberCode), copyCode: args.copyCode ?? null, recordId: args.recordId ?? null, copyNumber: args.copyNumber ?? null }
           : { tool: name, loanId: typeof args.loanId === 'string' ? args.loanId : null };
         const digest = payloadDigest(payload);
-        if (!dryRun) {
-          const prior = ledgerLookup(cfg, actor, key, digest);
-          if (prior?.conflict) return toolError('409 idempotency key already used with a different payload');
+        // Shared receipt recheck for every early exit (Dot PR#39 delta5
+        // P1+P2): authenticate the fresh config the receipt is read
+        // from before disclosing it; an overlapping identical retry may
+        // have committed after our first config read, and its receipt
+        // is authoritative over snapshot-derived errors — including
+        // inferred-copy "no copy available" when the retry's own loan
+        // took the last copy.
+        const receiptReplay = async () => {
+          if (dryRun) return null;
+          const fresh = await authorizedFreshConfig();
+          if (!fresh) return unauthorized();
+          const prior = ledgerLookup(fresh, actor, key, digest);
           if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
-        }
+          if (prior?.conflict) return toolError('409 idempotency key already used with a different payload');
+          return null;
+        };
+        const initialReplay = await receiptReplay();
+        if (initialReplay) return initialReplay;
         const snapshot = await store.circulationSnapshot();
+        // Fence after the sensitive snapshot, before dry-run previews
+        // and every negative/early return (Dot PR#39 delta5 P1).
+        if (!await stillAuthorized()) return unauthorized();
         if (name === 'checkin') {
           const loan = snapshot.loans.find(l => l.id === payload.loanId);
-          if (!loan) return toolError('loan not found');
+          if (!loan) return (await receiptReplay()) ?? toolError('loan not found');
           if (loan.returnedAt !== null) {
-            // Overlapping identical retry may have committed after our
-            // config read; receipt is authoritative (Astra PR#39 P2).
-            if (!dryRun) {
-              const prior = ledgerLookup(await store.getConfig(), actor, key, digest);
-              if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
-              if (prior?.conflict) return toolError('409 idempotency key already used with a different payload');
-            }
-            return toolError('loan already returned');
+            return (await receiptReplay()) ?? toolError('loan already returned');
           }
           if (dryRun) return text({ ok: true, dryRun: true, ...loanProjection(loan, snapshot) });
           try {
             const outcome = await store.checkin(loan.id, snapshot.revision, undefined, {
               id: ledgerId(actor, key), digest, kind: 'checkin', at: now().toISOString(),
-              authorize: current => authenticateToken(current, token, { now: now() })?.scopes.includes('circulation:write') === true,
+              authorize: current => authorizedIn(current, 'circulation:write'),
               resultFor: returned => loanProjection(returned, snapshot),
             });
             return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });
@@ -404,22 +427,15 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           }
         }
         const resolved = resolveCopy(snapshot, cfg, args);
-        if (resolved?.conflict) return toolError('conflicting copy identifiers: send exactly one of copyCode or recordId, with a consistent copyNumber');
-        if (!resolved) return toolError('copy not found');
+        if (resolved?.conflict) return (await receiptReplay()) ?? toolError('conflicting copy identifiers: send exactly one of copyCode or recordId, with a consistent copyNumber');
+        if (!resolved) return (await receiptReplay()) ?? toolError('copy not found');
         const { record, copyNumber } = resolved;
         if (name === 'checkout') {
           const member = snapshot.members.find(m => m.code === payload.memberCode);
-          if (!member) return toolError('member not found');
-          if (copyNumber === null) return toolError('no copy available');
+          if (!member) return (await receiptReplay()) ?? toolError('member not found');
+          if (copyNumber === null) return (await receiptReplay()) ?? toolError('no copy available');
           const busy = snapshot.loans.some(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
-          if (busy) {
-            if (!dryRun) {
-              const prior = ledgerLookup(await store.getConfig(), actor, key, digest);
-              if (prior?.hit) return text({ ok: true, duplicate: true, ...prior.result });
-              if (prior?.conflict) return toolError('409 idempotency key already used with a different payload');
-            }
-            return toolError('copy is on loan');
-          }
+          if (busy) return (await receiptReplay()) ?? toolError('copy is on loan');
           if (dryRun) {
             return text({ ok: true, dryRun: true, memberCode: member.code, title: record.title, copyNumber, dueAt: new Date(now().getTime() + 14 * 86_400_000).toISOString() });
           }
@@ -433,7 +449,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
               copyVersion: snapshot.loans.filter(l => l.recordId === record.id && l.copyNumber === copyNumber).length,
             }, snapshot.revision, undefined, {
               id: ledgerId(actor, key), digest, kind: 'checkout', at: now().toISOString(),
-              authorize: current => authenticateToken(current, token, { now: now() })?.scopes.includes('circulation:write') === true,
+              authorize: current => authorizedIn(current, 'circulation:write'),
               resultFor: loan => loanProjection(loan, snapshot),
             });
             return text({ ok: true, duplicate: outcome.duplicate, ...outcome.result });
