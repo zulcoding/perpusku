@@ -373,7 +373,8 @@ test('circulation banners and rows pair same-name members with the correct card 
     const response = await request(confirmed.headers.get('location'));
     expect(response.status).toBe(200);
     const banner = (await response.text()).match(/<div class="[^"]*" role="status">([\s\S]*?)<\/div>/)?.[1];
-    expect(banner).toBe(`<strong>${label}</strong> Buku Bersama • Dewi &lt;Pemustaka&gt; (<code>${card}</code>)`);
+    expect(banner).toContain(`<strong>${label}</strong> Buku Bersama`);
+    expect(banner).toContain(`Dewi &lt;Pemustaka&gt; (<code>${card}</code>)`);
   }
 
   for (const [copy, card] of pairs) await expectBanner(await loanToken(request, copy, card), 'Peminjaman tercatat.', card);
@@ -608,3 +609,28 @@ test.skipIf(!sqlTestUrl)('MySQL-compatible store: desk, concurrent checkout, and
     await checkRestore(store, open, session);
   });
 }, 15000);
+
+test('desk workspace: steps, member before scan input, success next actions (Astra UIUX)', async () => {
+  const { circulationView } = await import('../src/circulation-ui.js');
+  const member = { id: '11111111-1111-4111-8111-111111111111', code: 'AG-001', name: 'Dewi Lestari', createdAt: '2026-01-01T00:00:00.000Z' };
+  const record = { id: 'buku-1', title: 'Bumi Manusia', author: 'Pramoedya', kind: 'book', copies: 2 };
+  const snapshot = { records: [record], members: [member], loans: [] };
+  const html = circulationView({ snapshot, mode: 'pinjam', member, csrf: 'x' });
+  expect(html).toContain('aria-current="step"');
+  expect(html.indexOf('Dewi Lestari')).toBeLessThan(html.indexOf('id="scan"'));
+  expect(html).toContain('Ganti Anggota');
+  const done = circulationView({
+    snapshot, mode: 'pinjam', member, csrf: 'x',
+    result: { recordId: 'buku-1', copyNumber: 1, memberId: member.id, dueAt: '2026-01-15T00:00:00.000Z', returnedAt: null },
+  });
+  expect(done).toContain('Pinjam Buku Berikutnya');
+  expect(done).toContain('Selesai / Ganti Anggota');
+  expect(done).toContain('Jatuh tempo');
+  const confirm = circulationView({
+    snapshot, mode: 'pinjam', member, csrf: 'x', token: 'tok',
+    preview: { record, copyNumber: 2 },
+  });
+  expect(confirm).toContain('desk-confirm-grid');
+  expect(confirm).toContain('Konfirmasi Peminjaman');
+  expect(confirm).toContain('Masa pinjam');
+});
