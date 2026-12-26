@@ -301,11 +301,12 @@ export function createApp(store = makeStore(), env = process.env) {
       : THEMES.find(theme => theme.id === c.req.query('theme')) ?? THEMES.find(theme => theme.id !== active.id) ?? active;
     const candidateQuery = candidate.draftId ? `draft=${encodeURIComponent(candidate.draftId)}` : `theme=${candidate.id}`;
     const surface = PREVIEW_SURFACES.includes(c.req.query('surface')) ? c.req.query('surface') : 'landing';
+    const mode = c.req.query('mode') === 'dark' ? 'dark' : 'light';
     const surfaceLabel = { landing: 'Beranda', katalog: 'Katalog', login: 'Masuk Petugas' };
-    const links = THEMES.map(theme => `<a class="btn ${theme.id === candidate.id ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?theme=${theme.id}&surface=${surface}">${esc(theme.name)}</a>`).join(' ');
-    const surfaces = PREVIEW_SURFACES.map(name => `<a class="btn ${name === surface ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?${candidateQuery}&surface=${name}">${surfaceLabel[name]}</a>`).join(' ');
-    const frame = (theme, label, query) => `<section class="card"><h3>${label}: ${esc(theme.name)}</h3><iframe title="Pratinjau ${esc(theme.name)}" src="/pengaturan/pratinjau-tema/render?${query}&surface=${surface}" style="width:100%;height:720px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)"></iframe></section>`;
-    return c.html(layout(g.cfg, g.user, '/pengaturan', 'Pratinjau Tema', 'Bandingkan tema aktif dan calon tema dengan data asli perpustakaan ini. Pratinjau tidak menerapkan tema.', `<div class="card" style="margin-bottom:18px"><p class="hint">Calon tema</p><div class="action-row">${links}</div><p class="hint" style="margin-top:12px">Halaman</p><div class="action-row">${surfaces}</div></div><div class="grid2">${frame(active, 'Aktif', active.package && !THEMES.some(t => t.id === active.id) ? 'active=1' : `theme=${active.id}`)}${frame(candidate, 'Calon', candidateQuery)}</div>`));
+    const links = THEMES.map(theme => `<a class="btn ${theme.id === candidate.id ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?theme=${theme.id}&surface=${surface}&mode=${mode}">${esc(theme.name)}</a>`).join(' ');
+    const surfaces = PREVIEW_SURFACES.map(name => `<a class="btn ${name === surface ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?${candidateQuery}&surface=${name}&mode=${mode}">${surfaceLabel[name]}</a>`).join(' ');
+    const frame = (theme, label, query) => `<section class="card"><h3>${label}: ${esc(theme.name)}</h3><iframe title="Pratinjau ${esc(theme.name)}" src="/pengaturan/pratinjau-tema/render?${query}&surface=${surface}&mode=${mode}" style="width:100%;height:720px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)"></iframe></section>`;
+    return c.html(layout(g.cfg, g.user, '/pengaturan', 'Pratinjau Tema', 'Bandingkan tema aktif dan calon tema dengan data asli perpustakaan ini. Pratinjau tidak menerapkan tema.', `<div class="card" style="margin-bottom:18px"><p class="hint">Calon tema</p><div class="action-row">${links}</div><p class="hint" style="margin-top:12px">Halaman</p><div class="action-row">${surfaces}</div><p class="hint" style="margin-top:12px">Mode</p><div class="action-row"><a class="btn ${mode === 'light' ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?${candidateQuery}&surface=${surface}&mode=light">Terang</a> <a class="btn ${mode === 'dark' ? 'primary' : 'ghost'}" href="/pengaturan/pratinjau-tema?${candidateQuery}&surface=${surface}&mode=dark">Gelap</a></div></div><div class="grid2">${frame(active, 'Aktif', active.package && !THEMES.some(t => t.id === active.id) ? 'active=1' : `theme=${active.id}`)}${frame(candidate, 'Calon', candidateQuery)}</div>`));
   });
   app.get('/pengaturan/pratinjau-tema/render', async c => {
     c.header('Cache-Control', 'no-store');
@@ -320,6 +321,7 @@ export function createApp(store = makeStore(), env = process.env) {
     if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect(`/pengaturan/pratinjau-tema/render?${draft ? `draft=${encodeURIComponent(draft.id)}` : c.req.query('active') === '1' ? 'active=1' : `theme=${theme.id}`}&surface=${encodeURIComponent(c.req.query('surface') || 'landing')}`);
     const render = renderThemePreview(theme.package, {
       surface: c.req.query('surface') || 'landing',
+      mode: c.req.query('mode') || 'light',
       data: { cfg: g.cfg, profileLabel: PROFILE_LABEL[g.cfg.profile], items: catalogSnapshot(snapshot), memberCount: snapshot.members.length },
     });
     if (!render.ok) return c.text('Pratinjau tidak dapat dirender.', 422);
