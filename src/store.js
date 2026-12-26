@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID, scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
-import { CirculationError, checkoutCopy, isActive, registerMember, returnLoan, validateCirculation } from './circulation.js';
+import { assertRecordEdit, CirculationError, checkoutCopy, COPY_STATUSES, isActive, registerMember, returnLoan, validateCirculation } from './circulation.js';
 import { assertStoreContract } from './storage/contracts.js';
 
 export const hashPw = (pw) => { const s = randomBytes(16).toString('hex'); return `scrypt:${s}:${scryptSync(pw, s, 64).toString('hex')}`; };
@@ -54,6 +54,14 @@ export function validateBackup(d) {
       if (r[key] !== undefined && r[key] !== null && (typeof r[key] !== 'string' || (key === 'documentUrl' && r[key].length > 2048))) throw new Error('invalid backup record field');
     if (r.year !== undefined && r.year !== null && (!Number.isInteger(r.year) || r.year < 1000 || r.year > 9999)) throw new Error('invalid backup year');
     if (r.copies !== undefined && (!Number.isInteger(r.copies) || r.copies < 1 || r.copies > 100000)) throw new Error('invalid backup copies');
+    if (r.shelf !== undefined && r.shelf !== null && (typeof r.shelf !== 'string' || r.shelf.length > 64)) throw new Error('invalid backup shelf');
+    if (r.copyStatus !== undefined && r.copyStatus !== null) {
+      if (typeof r.copyStatus !== 'object' || Array.isArray(r.copyStatus)) throw new Error('invalid backup copy status');
+      for (const [key, value] of Object.entries(r.copyStatus)) {
+        const n = Number(key);
+        if (String(n) !== key || n < 1 || n > (r.copies ?? 1) || !COPY_STATUSES.includes(value)) throw new Error('invalid backup copy status');
+      }
+    }
   }
   const c = d.config;
   if (c.installed !== true || !str(c.libraryName) || !PROFILES.includes(c.profile) || !str(c.appSecret) || c.appSecret.length < 32) throw new Error('invalid backup config');
@@ -158,6 +166,7 @@ export class FileStore {
   async updateRecord(id, fields, fence) { return this.mutate(d => {
     const rec = d.records.find(r => r.id === id);
     if (!rec) return null;
+    assertRecordEdit(rec, fields, d.loans);
     Object.assign(rec, fields);
     if (!fields.shelf) delete rec.shelf;
     if (!fields.copyStatus || !Object.keys(fields.copyStatus).length) delete rec.copyStatus;
@@ -460,6 +469,10 @@ export class MySqlStore {
   async updateRecord(id, fields, fence) { return this.fencedWrite(fence, false, async conn => {
     const [rows] = await conn.query(`${SELECT_RECORDS} WHERE id=? FOR UPDATE`, [id]);
     if (!rows.length) return null;
+    // Same invariant as FileStore, against loans locked in this
+    // transaction; checkout serializes on the record row above.
+    const [loans] = await conn.query(`${SELECT_LOANS} WHERE record_id=? FOR UPDATE`, [id]);
+    assertRecordEdit(recordRow(rows[0]), fields, loans);
     await conn.query('UPDATE records SET title=?,author=?,publisher=?,publication_year=?,isbn=?,classification=?,copies=?,document_url=?,shelf=?,copy_status=? WHERE id=?',
       [fields.title, fields.author, fields.publisher || null, fields.year || null, fields.isbn || null,
        fields.classification || null, fields.copies ?? 1, fields.documentUrl || null, fields.shelf || null,

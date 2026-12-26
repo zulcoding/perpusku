@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copiesOf, copyStatusOf, isActive, isbnCode, unavailableCopies } from './circulation.js';
+import { availableCopies, copiesOf, copyStatusOf, isActive, isbnCode } from './circulation.js';
 import { copiesView } from './circulation-ui.js';
 import { ddcClassLabel, ddcClassOf, isDdcClass } from './ddc-ui.js';
 import { validDocumentUrl } from './book-import.js';
@@ -24,7 +24,7 @@ export function catalogSnapshot({ records, loans }) {
     const record = isDemoRecord(stored) ? { ...stored, kind: demoKind } : stored;
     const active = activeByRecord.get(record.id) || [];
     const copies = copiesOf(record);
-    return { record, active, copies, available: record.kind === 'book' ? Math.max(0, copies - active.length - unavailableCopies(record)) : 0 };
+    return { record, active, copies, available: record.kind === 'book' ? availableCopies(record, active.map(l => l.copyNumber)) : 0 };
   });
 }
 
@@ -36,8 +36,8 @@ function bookCard({ record: b, active, copies, available }, staff, classificatio
   const tone = (b.title.codePointAt(0) || 0) % 4;
   const detailHref = `/katalog/${publicIdFor(secret, b.id)}`;
   return `<article class="card book-card"><div class="book-top"><a class="cover tone-${tone}" href="${detailHref}" aria-label="Detail ${esc(b.title)}">${esc(initials(b.title))}</a><div class="book-title"><h3><a class="book-link" href="${detailHref}">${esc(b.title)}</a></h3><p>${esc(b.author)}</p></div></div>
-    <div class="book-meta"><span class="badge">${esc(b.kind !== demoKind && b.classification ? classificationLabel(b.classification) : kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
-    ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff ? `<p class="book-extra">${b.shelf ? `Rak: ${esc(b.shelf)} · ` : ''}<a href="${detailHref}/edit">Edit buku &amp; status eksemplar</a></p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
+    <div class="book-meta"><span class="badge">${esc(b.kind !== demoKind && b.classification ? classificationLabel(b.classification) : kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : active.length ? 'Dipinjam' : 'Tidak tersedia'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
+    ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind !== demoKind ? `<p class="book-extra">${b.shelf ? `Rak: ${esc(b.shelf)} · ` : ''}<a href="${detailHref}/edit">Edit buku &amp; status eksemplar</a></p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
 export const bookGrid = (items, { staff = false, classificationLabel = value => value, secret = '' } = {}) => `<div class="bookgrid">${items.map(item => bookCard(item, staff, classificationLabel, secret)).join('')}</div>`;
 export const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
@@ -112,7 +112,7 @@ export function bookDetail(cfg, item, related = []) {
     ['Jenis', kindLabel(b.kind)]
   ].filter(([, v]) => v !== undefined && v !== null && v !== '');
   const availability = b.kind === 'book'
-    ? `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin:1rem 0"><div class="stat"><div class="num">${numberLabel(copies)}</div><div class="lbl">Total eksemplar</div></div><div class="stat"><div class="num">${numberLabel(available)}</div><div class="lbl">Tersedia</div></div><div class="stat"><div class="num">${numberLabel(active.length)}</div><div class="lbl">Sedang dipinjam</div></div></div><p><span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia untuk dipinjam' : 'Semua eksemplar sedang dipinjam'}</span></p>`
+    ? `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin:1rem 0"><div class="stat"><div class="num">${numberLabel(copies)}</div><div class="lbl">Total eksemplar</div></div><div class="stat"><div class="num">${numberLabel(available)}</div><div class="lbl">Tersedia</div></div><div class="stat"><div class="num">${numberLabel(active.length)}</div><div class="lbl">Sedang dipinjam</div></div></div><p><span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia untuk dipinjam' : active.length ? 'Semua eksemplar sedang dipinjam' : 'Tidak ada eksemplar yang dapat dipinjam'}</span></p>`
     : '<p><span class="badge">Tidak dipinjamkan</span></p>';
   const content = `<nav style="margin-bottom:1rem;color:var(--muted)" aria-label="Breadcrumb"><a href="/">Beranda</a> / <a href="/katalog">Katalog</a> / <span aria-current="page">${esc(b.title)}</span></nav>
   <article class="card" style="display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.25rem;align-items:start"><span class="cover tone-${tone}" style="width:110px;height:150px;font-size:2rem" aria-hidden="true">${esc(initials(b.title))}</span>

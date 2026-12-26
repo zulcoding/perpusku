@@ -4,7 +4,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { circulationRevision, hashPw, verifyPw, makeStore, PROFILES, validateBackup } from './store.js';
 import { parseImport, normalizeBook, SAMPLE_BOOKS, IMPORT_LIMIT_BYTES, IMPORT_CHUNK_SIZE } from './book-import.js';
 import { COPY_STATUSES, copiesOf, isActive, LOAN_DAYS } from './circulation.js';
-import { INSTALL_DEMO } from './demo-record.js';
+import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
 import { registerCirculationRoutes } from './circulation-routes.js';
 import { addBookPanel, bookDetail, bookEditView, catalogSnapshot, catalogView, publicCatalog, publicIdFor, publicItems } from './catalog-ui.js';
 import { ddcClassOf } from './ddc-ui.js';
@@ -214,7 +214,9 @@ export function createApp(store = makeStore(), env = process.env) {
     const g = await guard(c); if (g.redirect) return g;
     const snapshot = await store.circulationSnapshot();
     const record = snapshot.records.find(r => publicIdFor(g.cfg.appSecret, r.id) === c.req.param('id'));
-    if (!record) return { ...g, snapshot, record: null };
+    // Demo placeholder is never editable: renaming a legacy demo book
+    // would turn it into a public lendable record (Mia #72 P3).
+    if (!record || isDemoRecord(record)) return { ...g, snapshot, record: null };
     return { ...g, snapshot, record, active: snapshot.loans.filter(l => l.recordId === record.id && isActive(l)) };
   };
   app.get('/katalog/:id/edit', async c => {
@@ -246,7 +248,12 @@ export function createApp(store = makeStore(), env = process.env) {
     try {
       const updated = await store.updateRecord(t.record.id, { ...fields, shelf, copyStatus }, t.fence);
       if (!updated) return c.text('Koleksi tidak ditemukan', 404);
-    } catch (e) { if (e.code === 'STALE') return c.text(STALE_CONFIG, 409); throw e; }
+    } catch (e) {
+      if (e.code === 'STALE') return c.text(STALE_CONFIG, 409);
+      if (e.status) return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title,
+        `<div class="notice danger" role="alert">${esc(e.message)}</div>${bookEditView(t.record, t.active)}`), e.status);
+      throw e;
+    }
     return c.redirect('/katalog?edited=1');
   });
   app.get('/laporan', async c => {

@@ -10,7 +10,7 @@ import {
 import { isDemoRecord } from '../demo-record.js';
 import { publicIdFor } from '../catalog-ui.js';
 import { validDocumentUrl } from '../book-import.js';
-import { copyStatusOf, unavailableCopies } from '../circulation.js';
+import { availableCopies, copyStatusOf } from '../circulation.js';
 
 // MCP slice 4: stdio transport, theme tools only, propose-only. The model
 // can read design context, validate, preview (fixture data), and propose
@@ -272,7 +272,10 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         const snapshot = await store.circulationSnapshot();
         const activeByRecord = new Map();
         for (const loan of snapshot.loans) {
-          if (loan.returnedAt === null) activeByRecord.set(loan.recordId, (activeByRecord.get(loan.recordId) || 0) + 1);
+          if (loan.returnedAt === null) {
+            if (!activeByRecord.has(loan.recordId)) activeByRecord.set(loan.recordId, []);
+            activeByRecord.get(loan.recordId).push(loan.copyNumber);
+          }
         }
         // Allowlist projection: exactly the OPAC-public fields plus copy
         // availability counts. Member/loan rows never leave this handler.
@@ -293,7 +296,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           documentUrl: validDocumentUrl(record.documentUrl) || null,
           copies: record.copies ?? 1,
           availableCopies: record.kind === 'book'
-            ? Math.max(0, (record.copies ?? 1) - (activeByRecord.get(record.id) || 0) - unavailableCopies(record))
+            ? availableCopies(record, activeByRecord.get(record.id) || [])
             : 0,
         });
         const catalog = snapshot.records.filter(record => !isDemoRecord(record));
@@ -365,7 +368,10 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         if (!resolved) return toolError('copy not found');
         if (resolved.ambiguous) return toolError('several copies are on loan: send copyNumber or the scanned copyCode');
         const { record, copyNumber } = resolved;
-        if (copyNumber === null) return text({ title: record.title, copyNumber: null, available: true, loan: null });
+        if (copyNumber === null) {
+          const activeCopies = snapshot.loans.filter(l => l.recordId === record.id && l.returnedAt === null).map(l => l.copyNumber);
+          return text({ title: record.title, copyNumber: null, available: availableCopies(record, activeCopies) > 0, status: null, loan: null });
+        }
         const loan = snapshot.loans.find(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
         const status = copyStatusOf(record, copyNumber);
         return text({
