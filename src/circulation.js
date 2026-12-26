@@ -12,6 +12,16 @@ export const memberCode = value => {
 };
 export const copyCode = (recordId, copyNumber) => `${recordId}:${copyNumber}`;
 export const copiesOf = record => record.copies ?? 1;
+// Simple per-copy status for a small library: absent = lendable.
+// rusak/hilang/referensi copies exist in the catalog but cannot be lent.
+export const COPY_STATUSES = ['rusak', 'hilang', 'referensi'];
+export const copyStatusOf = (record, copyNumber) =>
+  COPY_STATUSES.includes(record?.copyStatus?.[copyNumber]) ? record.copyStatus[copyNumber] : null;
+export const unavailableCopies = record => {
+  let n = 0;
+  for (let i = 1; i <= copiesOf(record); i++) if (copyStatusOf(record, i)) n++;
+  return n;
+};
 export const isbnCode = value => String(value ?? '').trim().replace(/[\s-]/g, '').toUpperCase();
 const isBook = record => record.kind === 'book';
 const isUUID = value => typeof value === 'string' && UUID.test(value);
@@ -68,6 +78,8 @@ export function checkoutCopy(data, { loanId, memberId, recordId, copyNumber, cop
   const record = data.records.find(r => r.id === recordId);
   if (!validCopy(record, copyNumber) || isDemoRecord(record)) throw new CirculationError(404, 'Kode buku tidak ditemukan di koleksi.');
   if (activeLoan(data.loans, recordId, copyNumber)) throw new CirculationError(409, 'Eksemplar ini sedang dipinjam.');
+  const status = copyStatusOf(record, copyNumber);
+  if (status) throw new CirculationError(409, `Eksemplar ini berstatus ${status} dan tidak dapat dipinjam.`);
   if (data.loans.filter(l => l.recordId === recordId && l.copyNumber === copyNumber).length !== copyVersion) {
     throw new CirculationError(409, 'Riwayat eksemplar berubah. Pindai ulang buku.');
   }

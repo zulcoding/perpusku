@@ -496,3 +496,39 @@ test('Node server uses an isolated no-network environment, serves health, and ex
   expect(result).not.toBeNull();
   expect(result.signal).toBe('SIGTERM');
 }, 12000);
+
+test('simple book edit + copy status: rusak cannot be lent, availability drops', async () => {
+  const { app, store, cookie } = await installAndLogin();
+  const created = await app.request('/api/records', withCookie(cookie, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Buku Uji', author: 'Penulis', copies: 2 }),
+  }));
+  expect(created.status).toBe(201);
+  const record = await created.json();
+  const { publicIdFor } = await import('../src/catalog-ui.js');
+  const cfg = await store.getConfig();
+  const pub = publicIdFor(cfg.appSecret, record.id);
+  const editPage = await app.request(`/katalog/${pub}/edit`, withCookie(cookie));
+  expect(editPage.status).toBe(200);
+  expect(await editPage.text()).toContain('Status Eksemplar');
+  const anon = await app.request(`/katalog/${pub}/edit`);
+  expect(anon.status).toBe(302);
+  const saved = await app.request(`/katalog/${pub}/edit`, withCookie(cookie, form({
+    title: 'Buku Uji Revisi', author: 'Penulis', publisher: '', year: '2020', isbn: '',
+    classification: '813', shelf: 'Rak A1', copies: '2', documentUrl: '', status_1: 'rusak', status_2: '',
+  })));
+  expect(saved.status).toBe(302);
+  const [stored] = (await store.listRecords()).filter(r => r.id === record.id);
+  expect(stored.title).toBe('Buku Uji Revisi');
+  expect(stored.shelf).toBe('Rak A1');
+  expect(stored.copyStatus).toEqual({ 1: 'rusak' });
+  const { catalogSnapshot } = await import('../src/catalog-ui.js');
+  const item = catalogSnapshot(await store.circulationSnapshot()).find(i => i.record.id === record.id);
+  expect(item.available).toBe(1);
+  const { checkoutCopy } = await import('../src/circulation.js');
+  const memberId = '11111111-1111-4111-8111-111111111111';
+  expect(() => checkoutCopy(
+    { records: [stored], members: [{ id: memberId }], loans: [] },
+    { loanId: '22222222-2222-4222-8222-222222222222', memberId, recordId: record.id, copyNumber: 1, copyVersion: 0 },
+  )).toThrow('berstatus rusak');
+});

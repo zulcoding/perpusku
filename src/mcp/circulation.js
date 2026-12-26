@@ -82,7 +82,7 @@ export function resolveCopy(snapshot, cfg, { copyCode, recordId, copyNumber }, {
       copy = activeCopies[0];
     } else {
       const active = new Set(activeCopies);
-      copy = Array.from({ length: record.copies ?? 1 }, (_, i) => i + 1).find(n => !active.has(n)) ?? null;
+      copy = Array.from({ length: record.copies ?? 1 }, (_, i) => i + 1).find(n => !active.has(n) && !record.copyStatus?.[n]) ?? null;
       if (copy === null) return { record, copyNumber: null };
     }
   }

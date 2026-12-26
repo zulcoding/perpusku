@@ -10,6 +10,7 @@ import {
 import { isDemoRecord } from '../demo-record.js';
 import { publicIdFor } from '../catalog-ui.js';
 import { validDocumentUrl } from '../book-import.js';
+import { copyStatusOf, unavailableCopies } from '../circulation.js';
 
 // MCP slice 4: stdio transport, theme tools only, propose-only. The model
 // can read design context, validate, preview (fixture data), and propose
@@ -292,7 +293,7 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           documentUrl: validDocumentUrl(record.documentUrl) || null,
           copies: record.copies ?? 1,
           availableCopies: record.kind === 'book'
-            ? Math.max(0, (record.copies ?? 1) - (activeByRecord.get(record.id) || 0))
+            ? Math.max(0, (record.copies ?? 1) - (activeByRecord.get(record.id) || 0) - unavailableCopies(record))
             : 0,
         });
         const catalog = snapshot.records.filter(record => !isDemoRecord(record));
@@ -366,8 +367,9 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
         const { record, copyNumber } = resolved;
         if (copyNumber === null) return text({ title: record.title, copyNumber: null, available: true, loan: null });
         const loan = snapshot.loans.find(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
+        const status = copyStatusOf(record, copyNumber);
         return text({
-          title: record.title, copyNumber, available: !loan,
+          title: record.title, copyNumber, available: !loan && !status, status,
           loan: loan ? {
             loanId: loan.id,
             memberCode: snapshot.members.find(m => m.id === loan.memberId)?.code ?? null,
@@ -436,6 +438,8 @@ export function createMcpHandler({ store, token, now = () => new Date() }) {
           if (copyNumber === null) return (await receiptReplay()) ?? toolError('no copy available');
           const busy = snapshot.loans.some(l => l.recordId === record.id && l.copyNumber === copyNumber && l.returnedAt === null);
           if (busy) return (await receiptReplay()) ?? toolError('copy is on loan');
+          const copyStatus = copyStatusOf(record, copyNumber);
+          if (copyStatus) return (await receiptReplay()) ?? toolError(`copy status is ${copyStatus} and cannot be lent`);
           if (dryRun) {
             return text({ ok: true, dryRun: true, memberCode: member.code, title: record.title, copyNumber, dueAt: new Date(now().getTime() + 14 * 86_400_000).toISOString() });
           }

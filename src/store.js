@@ -155,6 +155,15 @@ export class FileStore {
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
   async listRecords() { return structuredClone((await this.load()).records); }
   async addRecord(r, fence) { return this.mutate(d => { const rec = { id: randomUUID(), ...r }; d.records.push(rec); return rec; }, fence); }
+  async updateRecord(id, fields, fence) { return this.mutate(d => {
+    const rec = d.records.find(r => r.id === id);
+    if (!rec) return null;
+    Object.assign(rec, fields);
+    if (!fields.shelf) delete rec.shelf;
+    if (!fields.copyStatus || !Object.keys(fields.copyStatus).length) delete rec.copyStatus;
+    if (!fields.documentUrl) delete rec.documentUrl;
+    return structuredClone(rec);
+  }, fence); }
   async importRecords(rows, fence) { return this.mutate(d => {
     const keys = new Set(d.records.map(recordKey)); let inserted = 0; const skipped = [];
     for (const input of rows) {
@@ -219,13 +228,17 @@ const decodeConfigSnapshot = rows => {
 };
 const writeMysqlConfig = (conn, key, value) => conn.query('INSERT INTO app_config(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)', [key, JSON.stringify(value)]);
 
-const SELECT_RECORDS = 'SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies,document_url AS documentUrl FROM records';
+const SELECT_RECORDS = 'SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies,document_url AS documentUrl,shelf,copy_status AS copyStatus FROM records';
 const SELECT_MEMBERS = 'SELECT id,code,name,created_at AS createdAt FROM members';
 const SELECT_LOANS = 'SELECT id,member_id AS memberId,record_id AS recordId,copy_number AS copyNumber,loaned_at AS loanedAt,due_at AS dueAt,returned_at AS returnedAt FROM loans';
-const insertRecord = (conn, r) => conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies,document_url) VALUES(?,?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies ?? 1, r.documentUrl || null]);
+const insertRecord = (conn, r) => conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies,document_url,shelf,copy_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies ?? 1, r.documentUrl || null, r.shelf || null, r.copyStatus ? JSON.stringify(r.copyStatus) : null]);
 const insertMember = (conn, m) => conn.query('INSERT INTO members (id,code,name,created_at) VALUES(?,?,?,?)', [m.id, m.code, m.name, m.createdAt]);
 const insertLoan = (conn, l) => conn.query('INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,?)', [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt, isActive(l) ? l.copyNumber : null]);
-const recordRow = row => Object.fromEntries(Object.entries(row).filter(([k, v]) => v !== null || !['publisher','year','isbn','classification','documentUrl'].includes(k)));
+const recordRow = row => {
+  const out = Object.fromEntries(Object.entries(row).filter(([k, v]) => v !== null || !['publisher','year','isbn','classification','documentUrl','shelf','copyStatus'].includes(k)));
+  if (typeof out.copyStatus === 'string') { try { out.copyStatus = JSON.parse(out.copyStatus); } catch { delete out.copyStatus; } }
+  return out;
+};
 const configValue = rows => rows[0] ? (typeof rows[0].v === 'string' ? JSON.parse(rows[0].v) : rows[0].v) : {};
 
 // Hand-written MariaDB migration v1 (ADR-0007 PR2). Every statement is
@@ -278,6 +291,26 @@ const mariaMigrationChecksum = createHash('sha256').update(JSON.stringify({
   alter: { ...MARIA_V1_ALTER, alignFkColumn: MARIA_V1_ALTER.alignFkColumn('<column>', '<charset>', '<collation>') },
 })).digest('hex');
 
+// Migration v2: simple per-copy status + shelf for a small library.
+const MARIA_V2_ADDITIONS = { shelf: 'VARCHAR(64) NULL', copy_status: 'JSON NULL' };
+const mariaV2Checksum = createHash('sha256').update(JSON.stringify(MARIA_V2_ADDITIONS)).digest('hex');
+async function migrateMariaV2(conn) {
+  const [applied] = await conn.query('SELECT version, checksum FROM schema_migrations WHERE version=2');
+  if (applied.length) {
+    if (applied[0].checksum !== mariaV2Checksum)
+      throw new Error('schema_migrations checksum mismatch for version 2; refusing to start');
+    return;
+  }
+  const [columns] = await conn.query('SHOW COLUMNS FROM records');
+  const present = new Set(columns.map(c => c.Field));
+  for (const [name, definition] of Object.entries(MARIA_V2_ADDITIONS)) if (!present.has(name)) {
+    try { await conn.query(`ALTER TABLE records ADD COLUMN ${name} ${definition}`); }
+    catch (e) { if (e.code !== 'ER_DUP_FIELDNAME') throw e; }
+  }
+  await conn.query('INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (2, ?, ?)',
+    [mariaV2Checksum, new Date().toISOString()]);
+}
+
 async function migrateMariaDb(pool) {
   const conn = await pool.getConnection();
   try {
@@ -289,6 +322,7 @@ async function migrateMariaDb(pool) {
       if (applied.length) {
         if (applied[0].checksum !== mariaMigrationChecksum)
           throw new Error('schema_migrations checksum mismatch for version 1; refusing to start');
+        await migrateMariaV2(conn);
         return;
       }
       for (const statement of MARIA_V1_CREATE) await conn.query(statement);
@@ -343,6 +377,7 @@ async function migrateMariaDb(pool) {
       if (!fkNames.has('fk_loans_record')) await conn.query(MARIA_V1_ALTER.addFkRecord);
       await conn.query('INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (1, ?, ?)',
         [mariaMigrationChecksum, new Date().toISOString()]);
+      await migrateMariaV2(conn);
     } finally {
       await conn.query("SELECT RELEASE_LOCK(CONCAT('perpusku_migrations:', DATABASE()))").catch(() => {});
     }
@@ -421,6 +456,16 @@ export class MySqlStore {
     const rec = { id: randomUUID(), copies: 1, ...r };
     await insertRecord(conn, rec);
     return rec;
+  }); }
+  async updateRecord(id, fields, fence) { return this.fencedWrite(fence, false, async conn => {
+    const [rows] = await conn.query(`${SELECT_RECORDS} WHERE id=? FOR UPDATE`, [id]);
+    if (!rows.length) return null;
+    await conn.query('UPDATE records SET title=?,author=?,publisher=?,publication_year=?,isbn=?,classification=?,copies=?,document_url=?,shelf=?,copy_status=? WHERE id=?',
+      [fields.title, fields.author, fields.publisher || null, fields.year || null, fields.isbn || null,
+       fields.classification || null, fields.copies ?? 1, fields.documentUrl || null, fields.shelf || null,
+       fields.copyStatus && Object.keys(fields.copyStatus).length ? JSON.stringify(fields.copyStatus) : null, id]);
+    const [updated] = await conn.query(`${SELECT_RECORDS} WHERE id=?`, [id]);
+    return recordRow(updated[0]);
   }); }
   async importRecords(rows, fence) { return this.fencedWrite(fence, false, async conn => {
     const [current] = await conn.query('SELECT title,author,isbn FROM records');

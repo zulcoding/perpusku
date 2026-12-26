@@ -3,10 +3,10 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { circulationRevision, hashPw, verifyPw, makeStore, PROFILES, validateBackup } from './store.js';
 import { parseImport, normalizeBook, SAMPLE_BOOKS, IMPORT_LIMIT_BYTES, IMPORT_CHUNK_SIZE } from './book-import.js';
-import { LOAN_DAYS } from './circulation.js';
+import { COPY_STATUSES, copiesOf, isActive, LOAN_DAYS } from './circulation.js';
 import { INSTALL_DEMO } from './demo-record.js';
 import { registerCirculationRoutes } from './circulation-routes.js';
-import { addBookPanel, bookDetail, catalogSnapshot, catalogView, publicCatalog, publicIdFor, publicItems } from './catalog-ui.js';
+import { addBookPanel, bookDetail, bookEditView, catalogSnapshot, catalogView, publicCatalog, publicIdFor, publicItems } from './catalog-ui.js';
 import { ddcClassOf } from './ddc-ui.js';
 import { landingPage } from './landing-ui.js';
 import { loginError, loginPage } from './login-ui.js';
@@ -209,6 +209,45 @@ export function createApp(store = makeStore(), env = process.env) {
     const cls = ddcClassOf(item.record.classification || '');
     const related = cls ? publicItems(items).filter(other => other.record.id !== item.record.id && ddcClassOf(other.record.classification || '') === cls).slice(0, 4) : [];
     return c.html(bookDetail(cfg, item, related));
+  });
+  const editTarget = async c => {
+    const g = await guard(c); if (g.redirect) return g;
+    const snapshot = await store.circulationSnapshot();
+    const record = snapshot.records.find(r => publicIdFor(g.cfg.appSecret, r.id) === c.req.param('id'));
+    if (!record) return { ...g, snapshot, record: null };
+    return { ...g, snapshot, record, active: snapshot.loans.filter(l => l.recordId === record.id && isActive(l)) };
+  };
+  app.get('/katalog/:id/edit', async c => {
+    c.header('Cache-Control', 'no-store');
+    const t = await editTarget(c); if (t.redirect) return t.redirect;
+    if (!t.record) return c.text('Koleksi tidak ditemukan', 404);
+    return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title, bookEditView(t.record, t.active)));
+  });
+  app.post('/katalog/:id/edit', async c => {
+    c.header('Cache-Control', 'no-store');
+    const t = await editTarget(c); if (t.redirect) return t.redirect;
+    if (!t.record) return c.text('Koleksi tidak ditemukan', 404);
+    const form = await c.req.parseBody().catch(() => ({}));
+    const normalized = normalizeBook(form, 1);
+    if (normalized.error) return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title,
+      `<div class="notice danger" role="alert">${esc(normalized.error.reason)}</div>${bookEditView(t.record, t.active)}`), 400);
+    const { _row, kind: _kind, ...fields } = normalized.record;
+    const shelf = typeof form.shelf === 'string' ? form.shelf.trim().slice(0, 64) : '';
+    const activeCopies = new Set(t.active.map(l => l.copyNumber));
+    const highestActive = Math.max(0, ...activeCopies);
+    if (fields.copies < highestActive) return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title,
+      `<div class="notice danger" role="alert">Jumlah eksemplar tidak boleh kurang dari eksemplar ${highestActive} yang sedang dipinjam.</div>${bookEditView(t.record, t.active)}`), 400);
+    const copyStatus = {};
+    for (let n = 1; n <= fields.copies; n++) {
+      if (activeCopies.has(n)) continue;
+      const value = form[`status_${n}`];
+      if (COPY_STATUSES.includes(value)) copyStatus[n] = value;
+    }
+    try {
+      const updated = await store.updateRecord(t.record.id, { ...fields, shelf, copyStatus }, t.fence);
+      if (!updated) return c.text('Koleksi tidak ditemukan', 404);
+    } catch (e) { if (e.code === 'STALE') return c.text(STALE_CONFIG, 409); throw e; }
+    return c.redirect('/katalog?edited=1');
   });
   app.get('/laporan', async c => {
     c.header('Cache-Control', 'no-store');

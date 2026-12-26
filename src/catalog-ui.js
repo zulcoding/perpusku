@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copiesOf, isActive, isbnCode } from './circulation.js';
+import { copiesOf, copyStatusOf, isActive, isbnCode, unavailableCopies } from './circulation.js';
 import { copiesView } from './circulation-ui.js';
 import { ddcClassLabel, ddcClassOf, isDdcClass } from './ddc-ui.js';
 import { validDocumentUrl } from './book-import.js';
@@ -24,7 +24,7 @@ export function catalogSnapshot({ records, loans }) {
     const record = isDemoRecord(stored) ? { ...stored, kind: demoKind } : stored;
     const active = activeByRecord.get(record.id) || [];
     const copies = copiesOf(record);
-    return { record, active, copies, available: record.kind === 'book' ? copies - active.length : 0 };
+    return { record, active, copies, available: record.kind === 'book' ? Math.max(0, copies - active.length - unavailableCopies(record)) : 0 };
   });
 }
 
@@ -37,7 +37,7 @@ function bookCard({ record: b, active, copies, available }, staff, classificatio
   const detailHref = `/katalog/${publicIdFor(secret, b.id)}`;
   return `<article class="card book-card"><div class="book-top"><a class="cover tone-${tone}" href="${detailHref}" aria-label="Detail ${esc(b.title)}">${esc(initials(b.title))}</a><div class="book-title"><h3><a class="book-link" href="${detailHref}">${esc(b.title)}</a></h3><p>${esc(b.author)}</p></div></div>
     <div class="book-meta"><span class="badge">${esc(b.kind !== demoKind && b.classification ? classificationLabel(b.classification) : kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : 'Dipinjam'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
-    ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
+    ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff ? `<p class="book-extra">${b.shelf ? `Rak: ${esc(b.shelf)} · ` : ''}<a href="${detailHref}/edit">Edit buku &amp; status eksemplar</a></p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
 export const bookGrid = (items, { staff = false, classificationLabel = value => value, secret = '' } = {}) => `<div class="bookgrid">${items.map(item => bookCard(item, staff, classificationLabel, secret)).join('')}</div>`;
 export const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
@@ -125,4 +125,28 @@ export function bookDetail(cfg, item, related = []) {
   ${related.length ? `<section style="margin-top:1.5rem"><h2>Koleksi Terkait</h2>${bookGrid(related, { secret: cfg.appSecret })}</section>` : ''}`;
   const editorial = heroVariant(resolveTheme(cfg.theme)) === 'editorial';
   return shell(b.title, siteFrame(publicHeader(cfg, '/katalog'), `<main class="wrap content${editorial ? ' editorial-catalog' : ''}" id="content">${content}</main>${publicFooter(cfg)}`), cfg.theme);
+}
+
+const STATUS_LABEL = { rusak: 'Rusak', hilang: 'Hilang', referensi: 'Referensi (tidak dipinjamkan)' };
+export function bookEditView(record, active) {
+  const activeCopies = new Set(active.map(l => l.copyNumber));
+  const rows = Array.from({ length: copiesOf(record) }, (_, i) => i + 1).map(n => {
+    const status = copyStatusOf(record, n);
+    const onLoan = activeCopies.has(n);
+    return `<div class="field"><label for="status-${n}">Eksemplar ${n}${onLoan ? ' (sedang dipinjam)' : ''}</label><select id="status-${n}" name="status_${n}"${onLoan ? ' disabled' : ''}><option value=""${!status ? ' selected' : ''}>Tersedia dipinjam</option>${Object.entries(STATUS_LABEL).map(([v, label]) => `<option value="${v}"${status === v ? ' selected' : ''}>${label}</option>`).join('')}</select></div>`;
+  }).join('');
+  const field = (label, name, value = '', attrs = '') => `<div class="field"><label for="edit-${name}">${label}</label><input id="edit-${name}" name="${name}" value="${esc(value ?? '')}" ${attrs}></div>`;
+  return `<form class="card" method="post"><h3>Edit Buku</h3><div class="form-grid">
+    ${field('Judul', 'title', record.title, 'required maxlength="255"')}
+    ${field('Pengarang', 'author', record.author, 'required maxlength="255"')}
+    ${field('Penerbit', 'publisher', record.publisher)}
+    ${field('Tahun', 'year', record.year, 'inputmode="numeric"')}
+    ${field('ISBN', 'isbn', record.isbn)}
+    ${field('Klasifikasi (DDC)', 'classification', record.classification)}
+    ${field('Rak / lokasi', 'shelf', record.shelf, 'maxlength="64" placeholder="Rak A1"')}
+    ${field('Jumlah eksemplar', 'copies', copiesOf(record), 'type="number" min="1" max="100000" required')}
+    ${field('Tautan dokumen/PDF (https)', 'documentUrl', record.documentUrl, 'type="url" placeholder="https://…"')}
+    </div><h3>Status Eksemplar</h3><div class="form-grid">${rows}</div>
+    <p class="hint">Eksemplar rusak/hilang/referensi tetap tampil di katalog tetapi tidak dapat dipinjam dan tidak dihitung tersedia.</p>
+    <button class="primary">Simpan Perubahan</button> <a class="btn ghost" href="/katalog">Kembali</a></form>`;
 }

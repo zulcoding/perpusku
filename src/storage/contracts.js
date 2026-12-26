@@ -36,6 +36,7 @@
  * @typedef {object} CatalogPort
  * @property {() => Promise<CatalogRecord[]>} listRecords No ordering guarantee across adapters.
  * @property {(fields: RecordFields, fence?: WriteFence) => Promise<CatalogRecord>} addRecord Omitted copies means one copy, whether left absent or stored as 1.
+ * @property {(id: string, fields: RecordFields, fence?: WriteFence) => Promise<CatalogRecord|null>} updateRecord Simple edit incl. shelf + per-copy status (rusak/hilang/referensi).
  * @property {(rows: (ImportRecordFields & {_row: number})[], fence?: WriteFence) => Promise<{inserted: number, skipped: {row: number, reason: string}[]}>} importRecords Each chunk commits separately under the same fence.
  */
 
@@ -76,7 +77,7 @@
 /** @type {readonly (keyof Store)[]} */
 const requiredMethods = [
   'ready', 'getConfig', 'getConfigSnapshot', 'install', 'findAdmin', 'updateConfigFields', 'transitionConfig',
-  'listRecords', 'addRecord', 'importRecords',
+  'listRecords', 'addRecord', 'updateRecord', 'importRecords',
   'circulationSnapshot', 'createMember', 'checkout', 'checkin',
   'exportAll', 'importAll'
 ];
