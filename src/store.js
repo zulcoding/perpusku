@@ -28,10 +28,10 @@ const fencesConfigWrites = fields => Object.hasOwn(fields, 'profile') || Object.
 // MCP pairing tokens are installation credentials, not portable backup
 // data: hashes never leave in an export, and a restore invalidates every
 // token instead of resurrecting revoked ones (Dot PR#36 P1).
-const backupConfig = ({ circulationRevision, sessionEpoch, mcpTokens, ...config }) => config;
+const backupConfig = ({ circulationRevision, sessionEpoch, mcpTokens, mcpLedger, ...config }) => config;
 function restoredConfig(incoming, current) {
   // Restore data, not session state. In particular an old backup must never undo a logout.
-  const config = { ...backupConfig(incoming), circulationRevision: randomUUID(), mcpTokens: [] };
+  const config = { ...backupConfig(incoming), circulationRevision: randomUUID(), mcpTokens: [], mcpLedger: [] };
   const epoch = incoming.appSecret === current.appSecret ? current.sessionEpoch : randomUUID();
   if (epoch !== undefined) config.sessionEpoch = epoch;
   return config;
@@ -62,8 +62,8 @@ export function validateBackup(d) {
   // Theme draft/revision state (slice 3) is re-validated + digest-checked
   // at render/apply time; backup validation only bounds its shape/size so
   // a hostile backup cannot bloat config. Invalid entries never render.
-  for (const key of ['themeDrafts', 'themeRevisions', 'mcpTokens'])
-    if (c[key] !== undefined && (!Array.isArray(c[key]) || c[key].length > 20)) throw new Error('invalid backup theme state');
+  for (const [key, cap] of [['themeDrafts', 20], ['themeRevisions', 20], ['mcpTokens', 20], ['mcpLedger', 1000]])
+    if (c[key] !== undefined && (!Array.isArray(c[key]) || c[key].length > cap)) throw new Error('invalid backup theme state');
   if (c.activeThemePackage !== undefined && c.activeThemePackage !== null
     && (typeof c.activeThemePackage !== 'object' || Array.isArray(c.activeThemePackage))) throw new Error('invalid backup theme state');
   if (c.activeThemeDigest !== undefined && c.activeThemeDigest !== null && typeof c.activeThemeDigest !== 'string') throw new Error('invalid backup theme state');
@@ -73,6 +73,32 @@ export function validateBackup(d) {
   if (!uniq(d.admins, 'id') || !uniq(d.admins, 'username') || !uniq(d.records, 'id')) throw new Error('invalid backup: duplicate ids');
   validateCirculation(d);
   return d;
+}
+
+const RECEIPT_CAP = 1000;
+function receiptPrior(config, receipt) {
+  if (!receipt) return null;
+  // Re-authenticate inside the transaction against locked config: a token
+  // revoked mid-call must not complete its circulation write (Mia PR#39 P2).
+  if (receipt.authorize && !receipt.authorize(config)) {
+    throw new CirculationError(401, 'unauthorized: pairing token missing, expired, or revoked');
+  }
+  const entry = (Array.isArray(config.mcpLedger) ? config.mcpLedger : []).find(e => e?.id === receipt.id);
+  if (!entry) return null;
+  if (entry.digest !== receipt.digest) throw new CirculationError(409, 'Idempotency key sudah dipakai untuk payload berbeda.');
+  return { loan: null, duplicate: true, result: entry.result };
+}
+function recordReceipt(config, receipt, loan) {
+  const result = receipt.resultFor(loan);
+  const entries = (Array.isArray(config.mcpLedger) ? config.mcpLedger : []).filter(e => e?.id !== receipt.id);
+  entries.push({ id: receipt.id, digest: receipt.digest, kind: receipt.kind || null, result, at: receipt.at });
+  // Plain FIFO: the newest receipt always survives insertion. Preferring
+  // checkin receipts let a saturated all-checkin ledger evict a brand-new
+  // checkout receipt instantly, disabling same-key conflict detection for
+  // fresh keys (Astra PR#39 P1). Checkin replay safety no longer depends
+  // on retention: checkin is bound to loanId.
+  config.mcpLedger = entries.slice(-RECEIPT_CAP);
+  return { loan, duplicate: false, result };
 }
 
 export class FileStore {
@@ -150,13 +176,23 @@ export class FileStore {
     checkRevision(d.config, revision);
     const member = registerMember(d.members, input); d.members.push(member); return member;
   }, fence); }
-  async checkout(input, revision, fence) { return this.mutate(d => {
+  // Optional idempotency receipt {id, digest, resultFor(loan), at}: checked
+  // and recorded inside the same mutation/transaction as the loan change,
+  // so a crash or concurrent conflicting key can never split mutation from
+  // receipt (Dot PR#39 P1). Returns {loan, duplicate, result} with receipt.
+  async checkout(input, revision, fence, receipt) { return this.mutate(d => {
     checkRevision(d.config, revision);
-    const loan = checkoutCopy(d, input); d.loans.push(loan); return loan;
+    const prior = receiptPrior(d.config, receipt);
+    if (prior) return prior;
+    const loan = checkoutCopy(d, input); d.loans.push(loan);
+    return receipt ? recordReceipt(d.config, receipt, loan) : loan;
   }, fence); }
-  async checkin(id, revision, fence) { return this.mutate(d => {
+  async checkin(id, revision, fence, receipt) { return this.mutate(d => {
     checkRevision(d.config, revision);
-    const loan = returnLoan(d.loans, id); d.loans[d.loans.findIndex(l => l.id === id)] = loan; return loan;
+    const prior = receiptPrior(d.config, receipt);
+    if (prior) return prior;
+    const loan = returnLoan(d.loans, id); d.loans[d.loans.findIndex(l => l.id === id)] = loan;
+    return receipt ? recordReceipt(d.config, receipt, loan) : loan;
   }, fence); }
   async exportAll() { const data = structuredClone(await this.load()); return { ...data, config: backupConfig(data.config) }; }
   async importAll(d, fence) { validateBackup(d); const next = structuredClone({ members: [], loans: [], ...d });
@@ -410,7 +446,7 @@ export class MySqlStore {
       await conn.commit(); return true; } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); } }); }
   async circulate(revision, fence, fn) { return this.fencedWrite(fence, false, (conn, config) => {
     checkRevision(config, revision);
-    return fn(conn);
+    return fn(conn, config);
   }); }
   async createMember(input, revision, fence) { return this.circulate(revision, fence, async conn => {
     const member = registerMember([], input);
@@ -418,21 +454,31 @@ export class MySqlStore {
     catch (e) { if (e.code === 'ER_DUP_ENTRY') throw new CirculationError(409, 'Kode kartu sudah digunakan.'); throw e; }
     return member;
   }); }
-  async checkout(input, revision, fence) { return this.circulate(revision, fence, async conn => {
+  async checkout(input, revision, fence, receipt) { return this.circulate(revision, fence, async (conn, config) => {
+    const prior = receiptPrior(config, receipt);
+    if (prior) return prior;
     const [members] = await conn.query(`${SELECT_MEMBERS} WHERE id=? FOR UPDATE`, [input.memberId]);
     const [records] = await conn.query(`${SELECT_RECORDS} WHERE id=? FOR UPDATE`, [input.recordId]);
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=? OR (record_id=? AND copy_number=?)`, [input.loanId, input.recordId, input.copyNumber]);
     const loan = checkoutCopy({ members, records, loans }, input);
     try { await insertLoan(conn, loan); }
     catch (e) { if (e.code === 'ER_DUP_ENTRY') throw new CirculationError(409, 'Eksemplar sedang dipinjam.'); throw e; }
-    return loan;
+    if (!receipt) return loan;
+    const recorded = recordReceipt(config, receipt, loan);
+    await writeMysqlConfig(conn, 'main', config);
+    return recorded;
   }); }
-  async checkin(id, revision, fence) { return this.circulate(revision, fence, async conn => {
-    const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=?`, [id]);
+  async checkin(id, revision, fence, receipt) { return this.circulate(revision, fence, async (conn, config) => {
+    const prior = receiptPrior(config, receipt);
+    if (prior) return prior;
+    const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=? FOR UPDATE`, [id]);
     const loan = returnLoan(loans, id);
     const [result] = await conn.query('UPDATE loans SET returned_at=?,active_copy=NULL WHERE id=? AND returned_at IS NULL', [loan.returnedAt, loan.id]);
     if (result.affectedRows !== 1) throw new CirculationError(409, 'Pinjaman sudah dikembalikan.');
-    return loan;
+    if (!receipt) return loan;
+    const recorded = recordReceipt(config, receipt, loan);
+    await writeMysqlConfig(conn, 'main', config);
+    return recorded;
   }); }
   async snapshot(includeAdmin = false) {
     const conn = await (await this.db()).getConnection();

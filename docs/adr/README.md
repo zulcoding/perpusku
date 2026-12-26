@@ -30,3 +30,4 @@ Minor implementation details do not require an ADR. A decision does when it chan
 - [ADR-0014: Theme draft store and admin approval (MCP slice 3)](0014-theme-draft-approval-mcp-slice3.md)
 - [ADR-0015: MCP stdio transport, propose-only (MCP slice 4)](0015-mcp-stdio-propose-only-slice4.md)
 - [ADR-0016: MCP read tools, opt-in scopes (MCP slice 5)](0016-mcp-read-tools-slice5.md)
+- [ADR-0017: MCP circulation write, idempotent desk tools (MCP slice 6)](0017-mcp-circulation-write-slice6.md)

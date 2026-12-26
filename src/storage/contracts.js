@@ -45,8 +45,21 @@
  * @typedef {object} CirculationPort
  * @property {() => Promise<CirculationSnapshot>} circulationSnapshot Consistent view; revision is null before install.
  * @property {(input: {code: string, name: string}, revision: string, fence?: WriteFence) => Promise<Member>} createMember
- * @property {(input: CheckoutInput, revision: string, fence?: WriteFence) => Promise<Loan>} checkout
- * @property {(id: string, revision: string, fence?: WriteFence) => Promise<Loan>} checkin
+ * @property {(input: CheckoutInput, revision: string, fence?: WriteFence, receipt?: IdempotencyReceipt) => Promise<Loan|ReceiptOutcome>} checkout
+ * @property {(id: string, revision: string, fence?: WriteFence, receipt?: IdempotencyReceipt) => Promise<Loan|ReceiptOutcome>} checkin
+ * @typedef {object} IdempotencyReceipt Checked + recorded inside the same
+ * transaction as the loan mutation; authorize(config) re-authenticates the
+ * caller against locked config so mid-call revocation stops the write.
+ * @property {string} id Actor-scoped key hash.
+ * @property {string} digest Canonical payload digest; mismatch is 409.
+ * @property {string} [kind] Receipt kind for eviction priority.
+ * @property {string} at ISO timestamp.
+ * @property {(loan: Loan) => object} resultFor Stored replay result.
+ * @property {(config: object) => boolean} [authorize]
+ * @typedef {object} ReceiptOutcome
+ * @property {Loan|null} loan Null on duplicate replay.
+ * @property {boolean} duplicate
+ * @property {object} result Stored or fresh result projection.
  */
 
 /**
