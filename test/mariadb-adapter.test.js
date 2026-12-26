@@ -98,7 +98,7 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_
     expect(loan2.status).toBe(409);
     expect(loan2.message).toContain('berstatus rusak');
     const [[loanCount]] = await conn.query('SELECT COUNT(*) AS n FROM loans WHERE record_id=?', [record.id]);
-    expect(Number(loanCount.n)).toBe(2); // no loan inserted
+    expect(Number(loanCount.n)).toBe(3); // raw returned + copy1 + history2; no loan inserted
     // Fresh copy, no history, rusak from the start: also rejected.
     const fresh = await store.addRecord({ title: 'Segar Rusak', author: 'Penulis', kind: 'book', copies: 1 });
     await store.updateRecord(fresh.id,
