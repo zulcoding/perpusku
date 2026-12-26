@@ -174,3 +174,21 @@ test('required-element fixture: every built-in landing keeps search, katalog, lo
     if (theme.package.blocks.hero.variant === 'editorial') expect(login).toContain('notice danger');
   }
 });
+
+test('every validator-accepted hero variant renders the landing (Astra P1)', async () => {
+  const { ephemeralTheme } = await import('../src/themes/index.js');
+  const items = [{ record: { id: 'b1', title: 'Bumi Manusia', author: 'Pramoedya', kind: 'book', year: 1980 }, copies: 3, available: 2 }];
+  for (const variant of ['shelf', 'floating-books', 'editorial', 'minimal', 'split']) {
+    const pkg = senja();
+    pkg.blocks.hero.variant = variant;
+    expect(validateThemePackage(pkg).ok, variant).toBe(true);
+    const cfg = {
+      libraryName: 'Perpustakaan Uji', theme: ephemeralTheme(pkg),
+      appSecret: 'fixture-secret', hours: '', address: '', phone: '', email: '', installed: true,
+    };
+    const landing = landingPage(cfg, 'Perpustakaan Kecil', items, 7);
+    expect(landing, variant).toContain('Bumi Manusia');
+    expect(landing, variant).toContain('href="/katalog"');
+    expect(landing, variant).toContain('href="/login"');
+  }
+});
