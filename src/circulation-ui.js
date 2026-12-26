@@ -1,4 +1,4 @@
-import { copyCode, copiesOf, isActive, LOAN_DAYS } from './circulation.js';
+import { copyCode, copiesOf, copyStatusOf, isActive, LOAN_DAYS } from './circulation.js';
 import { dateLabel, esc, icon, numberLabel } from './ui.js';
 
 export function circulationView({ snapshot, mode, member, preview, token, csrf, error, result, overdueOnly }) {
@@ -190,5 +190,5 @@ export function membersView({ snapshot, q, csrf, error, added, input }) {
 export function copiesView(record, loans) {
   const total = copiesOf(record);
   const active = new Set(loans.filter(l => isActive(l) && l.recordId === record.id).map(l => l.copyNumber));
-  return `<details class="copy-list"><summary>Kode eksemplar</summary><p class="hint">Format: <code>${esc(copyCode(record.id, 'nomor'))}</code></p>${Array.from({ length: Math.min(total, 5) }, (_, i) => `<p class="hint"><code>${esc(copyCode(record.id, i + 1))}</code> · ${active.has(i + 1) ? 'Dipinjam' : 'Tersedia'}</p>`).join('')}${total > 5 ? `<p class="hint">Nomor eksemplar: 1–${total}.</p>` : ''}</details>`;
+  return `<details class="copy-list"><summary>Kode eksemplar</summary><p class="hint">Format: <code>${esc(copyCode(record.id, 'nomor'))}</code></p>${Array.from({ length: Math.min(total, 5) }, (_, i) => `<p class="hint"><code>${esc(copyCode(record.id, i + 1))}</code> · ${active.has(i + 1) ? 'Dipinjam' : copyStatusOf(record, i + 1) ? copyStatusOf(record, i + 1)[0].toUpperCase() + copyStatusOf(record, i + 1).slice(1) : 'Tersedia'}</p>`).join('')}${total > 5 ? `<p class="hint">Nomor eksemplar: 1–${total}.</p>` : ''}</details>`;
 }

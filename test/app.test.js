@@ -496,3 +496,152 @@ test('Node server uses an isolated no-network environment, serves health, and ex
   expect(result).not.toBeNull();
   expect(result.signal).toBe('SIGTERM');
 }, 12000);
+
+test('simple book edit + copy status: rusak cannot be lent, availability drops', async () => {
+  const { app, store, cookie } = await installAndLogin();
+  const created = await app.request('/api/records', withCookie(cookie, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Buku Uji', author: 'Penulis', copies: 2 }),
+  }));
+  expect(created.status).toBe(201);
+  const record = await created.json();
+  const { publicIdFor } = await import('../src/catalog-ui.js');
+  const cfg = await store.getConfig();
+  const pub = publicIdFor(cfg.appSecret, record.id);
+  const editPage = await app.request(`/katalog/${pub}/edit`, withCookie(cookie));
+  expect(editPage.status).toBe(200);
+  expect(await editPage.text()).toContain('Status Eksemplar');
+  const anon = await app.request(`/katalog/${pub}/edit`);
+  expect(anon.status).toBe(302);
+  const saved = await app.request(`/katalog/${pub}/edit`, withCookie(cookie, form({
+    title: 'Buku Uji Revisi', author: 'Penulis', publisher: '', year: '2020', isbn: '',
+    classification: '813', shelf: 'Rak A1', copies: '2', documentUrl: '', status_1: 'rusak', status_2: '',
+  })));
+  expect(saved.status).toBe(302);
+  const [stored] = (await store.listRecords()).filter(r => r.id === record.id);
+  expect(stored.title).toBe('Buku Uji Revisi');
+  expect(stored.shelf).toBe('Rak A1');
+  expect(stored.copyStatus).toEqual({ 1: 'rusak' });
+  const { catalogSnapshot } = await import('../src/catalog-ui.js');
+  const item = catalogSnapshot(await store.circulationSnapshot()).find(i => i.record.id === record.id);
+  expect(item.available).toBe(1);
+  const { checkoutCopy } = await import('../src/circulation.js');
+  const memberId = '11111111-1111-4111-8111-111111111111';
+  expect(() => checkoutCopy(
+    { records: [stored], members: [{ id: memberId }], loans: [] },
+    { loanId: '22222222-2222-4222-8222-222222222222', memberId, recordId: record.id, copyNumber: 1, copyVersion: 0 },
+  )).toThrow('berstatus rusak');
+});
+
+test('edit invariant: shrink below loan history / status on active refused, no write (Dot #72 P1)', async () => {
+  const { app, store, cookie } = await installAndLogin();
+  const created = await app.request('/api/records', withCookie(cookie, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Buku Riwayat', author: 'Penulis', copies: 2 }),
+  }));
+  const record = await created.json();
+  const { publicIdFor, catalogSnapshot } = await import('../src/catalog-ui.js');
+  const { randomUUID } = await import('node:crypto');
+  const cfg = await store.getConfig();
+  const pub = publicIdFor(cfg.appSecret, record.id);
+  const { revision } = await store.circulationSnapshot();
+  const member = await store.createMember({ code: 'AG-72', name: 'Dewi' }, revision);
+  // Borrow + return copy 2: history now pins copies >= 2 forever.
+  const loan = await store.checkout(
+    { loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 2, copyVersion: 0 }, revision);
+  await store.checkin(loan.id, revision);
+  const shrink = await app.request(`/katalog/${pub}/edit`, withCookie(cookie, form({
+    title: 'Buku Riwayat', author: 'Penulis', publisher: '', year: '', isbn: '',
+    classification: '', shelf: '', copies: '1', documentUrl: '', status_1: '',
+  })));
+  expect(shrink.status).toBe(409);
+  expect(await shrink.text()).toContain('riwayat pinjaman');
+  let [stored] = (await store.listRecords()).filter(r => r.id === record.id);
+  expect(stored.copies).toBe(2);
+  // Restart + backup round-trip still validate (the P1 corruption path).
+  const { validateBackup } = await import('../src/store.js');
+  expect(validateBackup(await store.exportAll())).toBeTruthy();
+  // Race shape: checkout lands after the edit snapshot; store rechecks.
+  const active = await store.checkout(
+    { loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 2, copyVersion: 1 }, revision);
+  await expect(store.updateRecord(record.id,
+    { title: 'Diganti', author: 'Penulis', copies: 1, shelf: '', copyStatus: {} }))
+    .rejects.toMatchObject({ status: 409 });
+  await expect(store.updateRecord(record.id,
+    { title: 'Diganti', author: 'Penulis', copies: 2, shelf: '', copyStatus: { 2: 'rusak' } }))
+    .rejects.toMatchObject({ status: 409 });
+  [stored] = (await store.listRecords()).filter(r => r.id === record.id);
+  expect(stored.title).toBe('Buku Riwayat');
+  expect(stored.copyStatus).toBeUndefined();
+  // Availability: active + rusak on the same copy counts once (Mia P3).
+  await store.checkin(active.id, revision);
+  await store.updateRecord(record.id,
+    { title: 'Buku Riwayat', author: 'Penulis', copies: 2, shelf: 'Rak B2', copyStatus: { 1: 'rusak' } });
+  const loan1 = await store.checkout(
+    { loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 2, copyVersion: 2 }, revision)
+    .catch(e => e);
+  expect(loan1.copyNumber).toBe(2);
+  const item = catalogSnapshot(await store.circulationSnapshot()).find(i => i.record.id === record.id);
+  expect(item.available).toBe(0); // copy1 rusak, copy2 on loan
+  const { copiesView } = await import('../src/circulation-ui.js');
+  [stored] = (await store.listRecords()).filter(r => r.id === record.id);
+  const view = copiesView(stored, (await store.circulationSnapshot()).loans);
+  expect(view).toContain('Rusak');
+  expect(view).toContain('Dipinjam');
+});
+
+test('availability labels, backup shelf/copyStatus validation, demo not editable (#72 P2/P3)', async () => {
+  const { app, store, cookie } = await installAndLogin();
+  const { publicIdFor, catalogSnapshot, catalogView } = await import('../src/catalog-ui.js');
+  const { validateBackup } = await import('../src/store.js');
+  const cfg = await store.getConfig();
+  const created = await app.request('/api/records', withCookie(cookie, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Satu Rusak', author: 'Penulis', copies: 1 }),
+  }));
+  const record = await created.json();
+  await store.updateRecord(record.id,
+    { title: 'Satu Rusak', author: 'Penulis', copies: 1, shelf: 'Rak C1', copyStatus: { 1: 'rusak' } });
+  const items = catalogSnapshot(await store.circulationSnapshot());
+  const html = catalogView(items, {}, true, cfg.appSecret);
+  expect(html).toContain('Tidak tersedia');
+  const detail = await app.request(`/katalog/${publicIdFor(cfg.appSecret, record.id)}`);
+  expect(await detail.text()).toContain('Tidak tersedia untuk dipinjam');
+  // Backup validation bounds shelf + copyStatus shape.
+  const backup = await store.exportAll();
+  const withRecord = patch => structuredClone({ ...backup, records: backup.records.map(r => r.id === record.id ? { ...r, ...patch } : r) });
+  expect(() => validateBackup(withRecord({ shelf: { evil: 1 } }))).toThrow();
+  expect(() => validateBackup(withRecord({ shelf: 'x'.repeat(65) }))).toThrow();
+  expect(() => validateBackup(withRecord({ copyStatus: { 1: 'junk' } }))).toThrow();
+  expect(() => validateBackup(withRecord({ copyStatus: { 99999: 'rusak' } }))).toThrow();
+  expect(() => validateBackup(withRecord({ copyStatus: ['rusak'] }))).toThrow();
+  expect(() => validateBackup(withRecord({ shelf: 'Rak C1', copyStatus: { 1: 'hilang' } }))).not.toThrow();
+  // Demo placeholder cannot be edited into a real book.
+  const demo = (await store.listRecords()).find(r => r.kind === 'demo');
+  const demoPub = publicIdFor(cfg.appSecret, demo.id);
+  expect((await app.request(`/katalog/${demoPub}/edit`, withCookie(cookie))).status).toBe(404);
+  const rename = await app.request(`/katalog/${demoPub}/edit`, withCookie(cookie, form({
+    title: 'Buku Asli', author: 'Penulis', publisher: '', year: '', isbn: '',
+    classification: '', shelf: '', copies: '1', documentUrl: '', status_1: '',
+  })));
+  expect(rename.status).toBe(404);
+  expect((await store.listRecords()).find(r => r.id === demo.id).title).toBe(demo.title);
+  expect(html).not.toContain(`/katalog/${demoPub}/edit`);
+  // MCP inference ignores junk status values (whitelist via copyStatusOf).
+  const { resolveCopy } = await import('../src/mcp/circulation.js');
+  const junk = { ...record, copies: 1, copyStatus: { 1: 'junk' } };
+  expect(resolveCopy({ records: [junk], loans: [] }, cfg, { recordId: demoPub === 'x' ? '' : publicIdFor(cfg.appSecret, record.id) })?.copyNumber).toBe(1);
+});
+
+test('copyStatusOf decodes raw MariaDB JSON string rows (Dot #72 R2 P2)', async () => {
+  const { checkoutCopy, copyStatusOf } = await import('../src/circulation.js');
+  const memberId = '11111111-1111-4111-8111-111111111111';
+  const raw = { id: 'rec-raw', kind: 'book', copies: 2, copyStatus: '{"2":"rusak"}' };
+  expect(copyStatusOf(raw, 2)).toBe('rusak');
+  expect(copyStatusOf({ ...raw, copyStatus: 'not json' }, 2)).toBeNull();
+  const returned = { id: '33333333-3333-4333-8333-333333333333', memberId, recordId: 'rec-raw', copyNumber: 2, returnedAt: '2026-12-01T00:00:00.000Z' };
+  expect(() => checkoutCopy(
+    { records: [raw], members: [{ id: memberId }], loans: [returned] },
+    { loanId: '22222222-2222-4222-8222-222222222222', memberId, recordId: 'rec-raw', copyNumber: 2, copyVersion: 1 },
+  )).toThrow('berstatus rusak');
+});

@@ -12,6 +12,30 @@ export const memberCode = value => {
 };
 export const copyCode = (recordId, copyNumber) => `${recordId}:${copyNumber}`;
 export const copiesOf = record => record.copies ?? 1;
+// Simple per-copy status for a small library: absent = lendable.
+// rusak/hilang/referensi copies exist in the catalog but cannot be lent.
+export const COPY_STATUSES = ['rusak', 'hilang', 'referensi'];
+export const copyStatusOf = (record, copyNumber) => {
+  // MariaDB JSON columns can arrive as raw LONGTEXT strings depending on
+  // driver config; decode defensively so a rusak copy is never lendable
+  // through an undecoded row (Dot #72 R2 P2).
+  let status = record?.copyStatus;
+  if (typeof status === 'string') { try { status = JSON.parse(status); } catch { return null; } }
+  return COPY_STATUSES.includes(status?.[copyNumber]) ? status[copyNumber] : null;
+};
+export const unavailableCopies = record => {
+  let n = 0;
+  for (let i = 1; i <= copiesOf(record); i++) if (copyStatusOf(record, i)) n++;
+  return n;
+};
+// Canonical lendable count: a copy that is both on loan and marked
+// rusak/hilang/referensi is unavailable once, never twice (Mia #72 P3).
+export const availableCopies = (record, activeCopyNumbers = []) => {
+  const active = new Set(activeCopyNumbers);
+  let n = 0;
+  for (let i = 1; i <= copiesOf(record); i++) if (!active.has(i) && !copyStatusOf(record, i)) n++;
+  return n;
+};
 export const isbnCode = value => String(value ?? '').trim().replace(/[\s-]/g, '').toUpperCase();
 const isBook = record => record.kind === 'book';
 const isUUID = value => typeof value === 'string' && UUID.test(value);
@@ -68,6 +92,8 @@ export function checkoutCopy(data, { loanId, memberId, recordId, copyNumber, cop
   const record = data.records.find(r => r.id === recordId);
   if (!validCopy(record, copyNumber) || isDemoRecord(record)) throw new CirculationError(404, 'Kode buku tidak ditemukan di koleksi.');
   if (activeLoan(data.loans, recordId, copyNumber)) throw new CirculationError(409, 'Eksemplar ini sedang dipinjam.');
+  const status = copyStatusOf(record, copyNumber);
+  if (status) throw new CirculationError(409, `Eksemplar ini berstatus ${status} dan tidak dapat dipinjam.`);
   if (data.loans.filter(l => l.recordId === recordId && l.copyNumber === copyNumber).length !== copyVersion) {
     throw new CirculationError(409, 'Riwayat eksemplar berubah. Pindai ulang buku.');
   }
@@ -82,6 +108,42 @@ export function returnLoan(loans, id) {
   if (!isActive(loan)) throw new CirculationError(409, 'Pinjaman ini sudah dikembalikan.');
   // Keep chronology if the server clock has moved backward since checkout.
   return { ...loan, returnedAt: new Date(Math.max(Date.now(), Date.parse(loan.loanedAt))).toISOString() };
+}
+
+// Store-level edit invariant, checked against current loans inside the
+// mutation/transaction (Dot #72 P1): shrinking below the highest copy
+// with any loan history would orphan that history (restart/restore then
+// refuse the database), and a checkout landing after the edit form was
+// rendered must not be shrunk away or marked rusak while active.
+export function assertRecordEdit(current, fields, loans) {
+  const copies = fields.copies ?? copiesOf(current);
+  if (!Number.isInteger(copies) || copies < 1 || copies > 100000) {
+    throw new CirculationError(400, 'Jumlah eksemplar tidak valid.');
+  }
+  if (fields.shelf !== undefined && fields.shelf !== null
+    && (typeof fields.shelf !== 'string' || fields.shelf.length > 64)) {
+    throw new CirculationError(400, 'Rak / lokasi tidak valid (maks. 64 karakter).');
+  }
+  const status = fields.copyStatus ?? {};
+  if (!status || typeof status !== 'object' || Array.isArray(status)) {
+    throw new CirculationError(400, 'Status eksemplar tidak valid.');
+  }
+  for (const [key, value] of Object.entries(status)) {
+    const n = Number(key);
+    if (String(n) !== key || n < 1 || n > copies || !COPY_STATUSES.includes(value)) {
+      throw new CirculationError(400, 'Status eksemplar tidak valid.');
+    }
+  }
+  const history = loans.filter(l => l.recordId === current.id);
+  const highest = Math.max(0, ...history.map(l => l.copyNumber));
+  if (copies < highest) {
+    throw new CirculationError(409, `Jumlah eksemplar tidak boleh kurang dari eksemplar ${highest} yang punya riwayat pinjaman.`);
+  }
+  for (const loan of history) {
+    if (isActive(loan) && status[loan.copyNumber]) {
+      throw new CirculationError(409, `Eksemplar ${loan.copyNumber} sedang dipinjam; statusnya tidak dapat diubah sampai kembali.`);
+    }
+  }
 }
 
 export function validateCirculation(data) {

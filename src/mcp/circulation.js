@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDemoRecord } from '../demo-record.js';
 import { publicIdFor } from '../catalog-ui.js';
+import { copyStatusOf } from '../circulation.js';
 
 // MCP slice 6 circulation write helpers. Safety shape (design v2.3 §5):
 // circulation:write is opt-in per token; every write requires an
@@ -82,7 +83,7 @@ export function resolveCopy(snapshot, cfg, { copyCode, recordId, copyNumber }, {
       copy = activeCopies[0];
     } else {
       const active = new Set(activeCopies);
-      copy = Array.from({ length: record.copies ?? 1 }, (_, i) => i + 1).find(n => !active.has(n)) ?? null;
+      copy = Array.from({ length: record.copies ?? 1 }, (_, i) => i + 1).find(n => !active.has(n) && !copyStatusOf(record, n)) ?? null;
       if (copy === null) return { record, copyNumber: null };
     }
   }
