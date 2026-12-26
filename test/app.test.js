@@ -606,7 +606,7 @@ test('availability labels, backup shelf/copyStatus validation, demo not editable
   const html = catalogView(items, {}, true, cfg.appSecret);
   expect(html).toContain('Tidak tersedia');
   const detail = await app.request(`/katalog/${publicIdFor(cfg.appSecret, record.id)}`);
-  expect(await detail.text()).toContain('Tidak ada eksemplar yang dapat dipinjam');
+  expect(await detail.text()).toContain('Tidak tersedia untuk dipinjam');
   // Backup validation bounds shelf + copyStatus shape.
   const backup = await store.exportAll();
   const withRecord = patch => structuredClone({ ...backup, records: backup.records.map(r => r.id === record.id ? { ...r, ...patch } : r) });
@@ -631,4 +631,17 @@ test('availability labels, backup shelf/copyStatus validation, demo not editable
   const { resolveCopy } = await import('../src/mcp/circulation.js');
   const junk = { ...record, copies: 1, copyStatus: { 1: 'junk' } };
   expect(resolveCopy({ records: [junk], loans: [] }, cfg, { recordId: demoPub === 'x' ? '' : publicIdFor(cfg.appSecret, record.id) })?.copyNumber).toBe(1);
+});
+
+test('copyStatusOf decodes raw MariaDB JSON string rows (Dot #72 R2 P2)', async () => {
+  const { checkoutCopy, copyStatusOf } = await import('../src/circulation.js');
+  const memberId = '11111111-1111-4111-8111-111111111111';
+  const raw = { id: 'rec-raw', kind: 'book', copies: 2, copyStatus: '{"2":"rusak"}' };
+  expect(copyStatusOf(raw, 2)).toBe('rusak');
+  expect(copyStatusOf({ ...raw, copyStatus: 'not json' }, 2)).toBeNull();
+  const returned = { id: '33333333-3333-4333-8333-333333333333', memberId, recordId: 'rec-raw', copyNumber: 2, returnedAt: '2026-12-01T00:00:00.000Z' };
+  expect(() => checkoutCopy(
+    { records: [raw], members: [{ id: memberId }], loans: [returned] },
+    { loanId: '22222222-2222-4222-8222-222222222222', memberId, recordId: 'rec-raw', copyNumber: 2, copyVersion: 1 },
+  )).toThrow('berstatus rusak');
 });

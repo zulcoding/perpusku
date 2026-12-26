@@ -518,7 +518,7 @@ export class MySqlStore {
     const [members] = await conn.query(`${SELECT_MEMBERS} WHERE id=? FOR UPDATE`, [input.memberId]);
     const [records] = await conn.query(`${SELECT_RECORDS} WHERE id=? FOR UPDATE`, [input.recordId]);
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=? OR (record_id=? AND copy_number=?)`, [input.loanId, input.recordId, input.copyNumber]);
-    const loan = checkoutCopy({ members, records, loans }, input);
+    const loan = checkoutCopy({ members, records: records.map(recordRow), loans }, input);
     try { await insertLoan(conn, loan); }
     catch (e) { if (e.code === 'ER_DUP_ENTRY') throw new CirculationError(409, 'Eksemplar sedang dipinjam.'); throw e; }
     if (!receipt) return loan;

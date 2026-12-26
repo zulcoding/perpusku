@@ -90,10 +90,23 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_
     await expect(store.updateRecord(record.id,
       { title: 'Dua Eksemplar', author: 'Penulis', copies: 1, shelf: '', copyStatus: {} }))
       .rejects.toMatchObject({ status: 409 });
+    // copyVersion=1 matches returned history2, so only the rusak status
+    // can reject this (Dot R2: version0 passed for the wrong reason).
     const loan2 = await store.checkout(
-      { loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 2, copyVersion: 0 }, revision)
+      { loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 2, copyVersion: 1 }, revision)
       .catch(e => e);
-    expect(loan2.status).toBe(409); // rusak copy cannot be lent
+    expect(loan2.status).toBe(409);
+    expect(loan2.message).toContain('berstatus rusak');
+    const [[loanCount]] = await conn.query('SELECT COUNT(*) AS n FROM loans WHERE record_id=?', [record.id]);
+    expect(Number(loanCount.n)).toBe(2); // no loan inserted
+    // Fresh copy, no history, rusak from the start: also rejected.
+    const fresh = await store.addRecord({ title: 'Segar Rusak', author: 'Penulis', kind: 'book', copies: 1 });
+    await store.updateRecord(fresh.id,
+      { title: 'Segar Rusak', author: 'Penulis', copies: 1, shelf: '', copyStatus: { 1: 'rusak' } });
+    const freshLoan = await store.checkout(
+      { loanId: randomUUID(), memberId: member.id, recordId: fresh.id, copyNumber: 1, copyVersion: 0 }, revision)
+      .catch(e => e);
+    expect(freshLoan.message).toContain('berstatus rusak');
     await store.updateRecord(record.id,
       { title: 'Dua Eksemplar', author: 'Penulis', copies: 2, shelf: 'Rak A1', copyStatus: {} });
     const active2 = await store.checkout(

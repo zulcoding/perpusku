@@ -15,8 +15,14 @@ export const copiesOf = record => record.copies ?? 1;
 // Simple per-copy status for a small library: absent = lendable.
 // rusak/hilang/referensi copies exist in the catalog but cannot be lent.
 export const COPY_STATUSES = ['rusak', 'hilang', 'referensi'];
-export const copyStatusOf = (record, copyNumber) =>
-  COPY_STATUSES.includes(record?.copyStatus?.[copyNumber]) ? record.copyStatus[copyNumber] : null;
+export const copyStatusOf = (record, copyNumber) => {
+  // MariaDB JSON columns can arrive as raw LONGTEXT strings depending on
+  // driver config; decode defensively so a rusak copy is never lendable
+  // through an undecoded row (Dot #72 R2 P2).
+  let status = record?.copyStatus;
+  if (typeof status === 'string') { try { status = JSON.parse(status); } catch { return null; } }
+  return COPY_STATUSES.includes(status?.[copyNumber]) ? status[copyNumber] : null;
+};
 export const unavailableCopies = record => {
   let n = 0;
   for (let i = 1; i <= copiesOf(record); i++) if (copyStatusOf(record, i)) n++;
