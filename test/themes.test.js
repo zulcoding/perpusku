@@ -62,7 +62,8 @@ test('static theme registry has unique IDs, valid metadata and safe, bounded lig
       expect(dark[token]).not.toBe(light[token]);
     }
     const css = cssForTheme(theme);
-    expect(Buffer.byteLength(css)).toBeLessThanOrEqual(25_000);
+    // Cap raised 25k->27k for Astra UI/UX flagship desk CSS (editorial 26.6k).
+    expect(Buffer.byteLength(css)).toBeLessThanOrEqual(27_000);
     expect(css).not.toMatch(/@import\b|\burl\s*\(|https?:|<\/?style\b/i);
     for (const inactive of THEMES.filter(entry => entry !== theme)) {
       expect(css).not.toContain(`html[data-theme=${inactive.id}]`);
