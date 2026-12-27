@@ -1,6 +1,6 @@
 // Item CSVs use one row per physical copy. Keep this separate from the
 // title importer, which intentionally drops duplicate bibliography rows.
-import { normalizeBook } from './book-import.js';
+import { isItemCodeColumn, normalizeBook } from './book-import.js';
 
 const clean = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
 export function recordKey(record) {
@@ -8,9 +8,13 @@ export function recordKey(record) {
   return isbn ? 'isbn:' + isbn : JSON.stringify([clean(record.title), clean(record.author)]);
 }
 
-const aliases = ['kode_eksemplar', 'item_code', 'barcode', 'nomor_induk', 'copycode'];
-const codeColumns = row => Object.keys(row || {}).filter(k => aliases.includes(k.trim().toLowerCase().replace(/[ -]+/g, '_')));
+const codeColumns = row => Object.keys(row || {}).filter(isItemCodeColumn);
 export const hasItemCodes = rows => rows.some(row => codeColumns(row).length > 0);
+
+const metadataFields = ['kind', 'title', 'author', 'publisher', 'year', 'isbn', 'classification', 'shelf', 'documentUrl'];
+// MariaDB omits NULL fields on read; the normalized import may use empty
+// strings instead. Copy status and generated copies are not part of the upload.
+const sameMetadata = (a, b) => metadataFields.every(key => (a[key] ?? '') === (b[key] ?? ''));
 
 // Reserve the generated record:number syntax and ISBN-shaped scans so
 // staff never get a different physical copy when scanning an old label.
@@ -51,7 +55,7 @@ export function groupItems(rows) {
     const key = recordKey(record);
     const { _row, ...fields } = record;
     const group = groups.get(key);
-    if (group && JSON.stringify(group.fields) !== JSON.stringify(fields)) reject(row, 'Data judul atau rak berbeda pada kelompok yang sama. Periksa ISBN dan metadata.');
+    if (group && !sameMetadata(group.fields, fields)) reject(row, 'Data judul atau rak berbeda pada kelompok yang sama. Periksa ISBN dan metadata.');
     if (!group) groups.set(key, { fields, codes: [code], firstRow: row });
     else group.codes.push(code);
   }
@@ -74,8 +78,7 @@ export function planItems(current, groups) {
     const key = recordKey(book);
     if (titles.has(key)) {
       const prior = titles.get(key);
-      if (!prior || prior.title !== book.title || prior.author !== book.author ||
-          JSON.stringify(prior.copyCodes) !== JSON.stringify(book.copyCodes)) {
+      if (!prior || !sameMetadata(prior, book) || JSON.stringify(prior.copyCodes) !== JSON.stringify(book.copyCodes)) {
         reject(_row, 'Judul sudah ada dengan data atau kode berbeda. Periksa koleksi sebelum mengimpor.');
       }
       skipped += book.copies;

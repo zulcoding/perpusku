@@ -30,7 +30,7 @@ test('item format rejects ambiguous, duplicate, unlabeled, or incompatible stock
   expect(() => planItems([{ ...groups[0], isbn: '' }], groups)).toThrow('Kode eksemplar');
 });
 
-test('staff can reimport, print and scan existing labels and report the first conflicting CSV row', async () => {
+async function withStaffImport(run) {
   const dir = await mkdtemp(join(tmpdir(), 'perpusku-item-'));
   try {
     const store = new FileStore(dir);
@@ -42,33 +42,80 @@ test('staff can reimport, print and scan existing labels and report the first co
     expect(login.headers.get('set-cookie')).toContain('Max-Age=43200');
     headers.cookie = login.headers.get('set-cookie').split(';')[0];
     const upload = (body, extra = '') => app.request('/api/books/import' + extra, { method: 'POST', headers: { ...headers, 'content-type': 'text/csv' }, body });
-    expect(await (await upload(csv)).json()).toMatchObject({ inserted: 1, copies: 2 });
-    expect(await (await upload(csv)).json()).toMatchObject({ inserted: 0, skipped: 2 });
-    const bad = await upload(csv.replace('E002', 'e001'), '?redirect=1');
-    expect(bad.status).toBe(422);
-    expect(await bad.text()).toContain('Baris 2');
-    const mixed = await upload('judul,pengarang,rak\nBuku B,Budi,Rak C\nBuku C,,Rak B', '?redirect=1');
-    expect(await mixed.text()).toContain('pengarang wajib diisi');
-    const snapshot = await store.circulationSnapshot();
-    expect(snapshot.records.find(r => r.title === 'Buku B').shelf).toBe('Rak C');
-    expect(resolveCopy(snapshot.records, 'e002').copyNumber).toBe(2);
-    expect(resolveDeskCopy(snapshot, config, { copyCode: 'e002' }).copyNumber).toBe(2);
-    const labels = await (await app.request('/cetak/label?q=e002', { headers })).text();
-    expect(labels).toContain('E002');
-    expect(labels).not.toContain('E001');
-    const publicPage = await (await app.request('/katalog')).text();
-    expect(publicPage).not.toContain('E002');
-    const staffPage = await (await app.request('/katalog', { headers })).text();
-    expect(staffPage).not.toContain('/api/books/seed');
-    expect(staffPage).toContain('E002');
-    const before = await store.exportAll();
-    await store.importAll(before);
-    expect(resolveCopy(await store.listRecords(), 'E002').copyNumber).toBe(2);
-    const malformed = structuredClone(before);
-    malformed.records.find(r => r.copyCodes).copyCodes[1] = 'e001';
-    expect(() => validateBackup(malformed)).toThrow('duplicate backup item code');
+    await run({ app, store, headers, upload });
   } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+test('item CSV rejects extra or missing fields before saving any row, but accepts a quoted comma', () => withStaffImport(async ({ store, upload }) => {
+  const before = await store.listRecords();
+  const header = 'judul,pengarang,kode_eksemplar\n';
+  const extra = await upload(header + 'Cerita, Desa,Penulis,E001');
+  expect(extra.status).toBe(400);
+  expect((await extra.json()).error).toContain('Baris 1: jumlah kolom CSV tidak sesuai dengan header (4, seharusnya 3)');
+  const missing = await upload('\uFEFFTitle;Penulis;Item Code;Lokasi Rak\r\nBuku Baru;Penulis;E002;A1\r\n\r\nBuku Lain;Penulis;E003');
+  expect(missing.status).toBe(400);
+  expect((await missing.json()).error).toContain('Baris 2: jumlah kolom CSV tidak sesuai dengan header (3, seharusnya 4)');
+  expect(await store.listRecords()).toEqual(before);
+
+  const quoted = await upload('judul,pengarang,kode_eksemplar,rak\n\n"Cerita, Desa",Penulis,E001,\n\n');
+  expect(quoted.status).toBe(200);
+  expect(await quoted.json()).toMatchObject({ inserted: 1, copies: 1 });
+  expect(resolveCopy(await store.listRecords(), 'E001').record).toMatchObject({ title: 'Cerita, Desa', author: 'Penulis' });
+}));
+
+test('a shelf conflict cancels the whole upload while identical labeled rows are skipped', () => withStaffImport(async ({ store, upload }) => {
+  const header = 'judul,pengarang,kode_eksemplar,rak\n';
+  const original = header + 'Cerita Desa,Penulis,E001,B2';
+  expect((await upload(original)).status).toBe(200);
+  const before = await store.listRecords();
+  const conflict = await upload(header + 'Buku Baru,Penulis,E002,A1\nCerita Desa,Penulis,E001,C3');
+  expect(conflict.status).toBe(422);
+  expect(await conflict.json()).toMatchObject({ inserted: 0, copies: 0, details: {
+    errors: [{ row: 2, reason: expect.stringContaining('Judul sudah ada') }],
+  } });
+  expect(await store.listRecords()).toEqual(before);
+  const repeated = await upload(original);
+  expect(repeated.status).toBe(200);
+  expect(await repeated.json()).toMatchObject({ inserted: 0, copies: 0, skipped: 1 });
+  expect(await store.listRecords()).toEqual(before);
+}));
+
+test('item reimport checks all import metadata and tolerates absent optional storage fields', () => {
+  const [book] = groupItems([{ title: 'Buku', author: 'Penulis', barcode: 'E001' }]);
+  const prior = { title: book.title, author: book.author, kind: book.kind, copyCodes: book.copyCodes, copies: 2, copyStatus: { 1: 'rusak' } };
+  expect(planItems([prior], [book])).toEqual({ add: [], skipped: 1 });
+  for (const override of [{ publisher: 'Penerbit' }, { year: 2024 }, { classification: '813' }, { documentUrl: 'https://example.org/buku.pdf' }]) {
+    expect(() => planItems([{ ...prior, ...override }], [book])).toThrow('Judul sudah ada');
+  }
 });
+
+test('staff can reimport, print and scan existing labels and report the first conflicting CSV row', () => withStaffImport(async ({ app, store, headers, upload }) => {
+  expect(await (await upload(csv)).json()).toMatchObject({ inserted: 1, copies: 2 });
+  expect(await (await upload(csv)).json()).toMatchObject({ inserted: 0, skipped: 2 });
+  const bad = await upload(csv.replace('E002', 'e001'), '?redirect=1');
+  expect(bad.status).toBe(422);
+  expect(await bad.text()).toContain('Baris 2');
+  const mixed = await upload('judul,pengarang,rak\nBuku B,Budi,Rak C\nBuku C,,Rak B', '?redirect=1');
+  expect(await mixed.text()).toContain('pengarang wajib diisi');
+  const snapshot = await store.circulationSnapshot();
+  expect(snapshot.records.find(r => r.title === 'Buku B').shelf).toBe('Rak C');
+  expect(resolveCopy(snapshot.records, 'e002').copyNumber).toBe(2);
+  expect(resolveDeskCopy(snapshot, config, { copyCode: 'e002' }).copyNumber).toBe(2);
+  const labels = await (await app.request('/cetak/label?q=e002', { headers })).text();
+  expect(labels).toContain('E002');
+  expect(labels).not.toContain('E001');
+  const publicPage = await (await app.request('/katalog')).text();
+  expect(publicPage).not.toContain('E002');
+  const staffPage = await (await app.request('/katalog', { headers })).text();
+  expect(staffPage).not.toContain('/api/books/seed');
+  expect(staffPage).toContain('E002');
+  const before = await store.exportAll();
+  await store.importAll(before);
+  expect(resolveCopy(await store.listRecords(), 'E002').copyNumber).toBe(2);
+  const malformed = structuredClone(before);
+  malformed.records.find(r => r.copyCodes).copyCodes[1] = 'e001';
+  expect(() => validateBackup(malformed)).toThrow('duplicate backup item code');
+}));
 
 const sqlUrl = process.env.TEST_MARIADB_URL;
 test.skipIf(sqlUrl === undefined)('MariaDB rejects incomplete installations and concurrent duplicate labels atomically', async () => {
@@ -86,6 +133,12 @@ test.skipIf(sqlUrl === undefined)('MariaDB rejects incomplete installations and 
     expect(await store.installationStatus()).toBe(true);
     const results = await Promise.all(stores.map(s => s.importItems(groups)));
     expect(results.map(r => r.inserted).sort()).toEqual([0, 1]);
+    expect(results.find(r => r.inserted === 0).skipped).toBe(2);
+    const before = await store.listRecords();
+    const [header, ...rows] = csv.replaceAll(',B2', ',C3').split('\n');
+    const shelfConflict = groupItems(parseCsv([header, 'Buku Baru,Penulis,,1,E003,A1', ...rows].join('\n')));
+    await expect(store.importItems(shelfConflict)).rejects.toMatchObject({ code: 'ITEM_IMPORT', row: 2 });
+    expect(await store.listRecords()).toEqual(before);
     const extra = Array.from({ length: 101 }, (_, index) => ({ title: 'Test ' + index, author: 'Tim', barcode: 'B' + index }));
     await expect(store.importItems(groupItems([...extra, { title: 'Final', author: 'Tim', barcode: 'e001' }]))).rejects.toThrow('Kode eksemplar');
     expect(await store.listRecords()).toHaveLength(2);

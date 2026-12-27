@@ -9,6 +9,8 @@ const aliases = {
 };
 
 const keyName = value => String(value ?? '').replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[ -]+/g, '_');
+const itemCodeAliases = ['kode_eksemplar', 'item_code', 'barcode', 'nomor_induk', 'copycode'];
+export const isItemCodeColumn = key => itemCodeAliases.includes(keyName(key));
 function valueFor(input, name) {
   const normalized = new Map(Object.entries(input || {}).map(([key, value]) => [keyName(key), value]));
   for (const alias of aliases[name]) if (normalized.has(alias)) return normalized.get(alias);
@@ -91,7 +93,14 @@ export function parseCsv(source) {
   if (new Set(headers).size !== headers.length) throw new Error('nama kolom CSV tidak boleh berulang');
   if (!headers.includes('judul') && !headers.includes('title')) throw new Error('header judul tidak ditemukan');
   if (!headers.some(h => ['pengarang', 'author', 'penulis'].includes(h))) throw new Error('header pengarang tidak ditemukan');
-  return rows.slice(1).filter(row => row.some(v => v.trim())).map(row => Object.fromEntries(headers.map((header, index) => [header, row[index] ?? ''])));
+  const itemCsv = headers.some(isItemCodeColumn);
+  return rows.slice(1).filter(row => row.some(v => v.trim())).map((row, index) => {
+    // Check the parsed cells before mapping can discard or pad any fields.
+    if (itemCsv && row.length !== headers.length) {
+      throw new Error(`Baris ${index + 1}: jumlah kolom CSV tidak sesuai dengan header (${row.length}, seharusnya ${headers.length}).`);
+    }
+    return Object.fromEntries(headers.map((header, column) => [header, row[column] ?? '']));
+  });
 }
 
 export function parseImport(textContent, format = '') {
