@@ -110,6 +110,31 @@ test('admin side-by-side preview is guarded and renders real data without applyi
     expect((await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&mode=sepia', auth)).status).toBe(422);
     expect((await app.request('/pengaturan/pratinjau-tema/render?theme=bukan-tema', auth)).status).toBe(400);
     expect((await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=admin', auth)).status).toBe(422);
+    // Revision-mismatch redirect preserves mode (Astra #73 P2): Gelap must
+    // not silently become Terang, and an invalid mode must still reach
+    // validation (422) after the redirect instead of bypassing it.
+    const snapshot = store.circulationSnapshot.bind(store);
+    store.circulationSnapshot = async () => ({ ...(await snapshot()), revision: 'stale-revision' });
+    let staleDarkLocation; let staleInvalidLocation;
+    try {
+      const staleDark = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=katalog&mode=dark', auth);
+      expect(staleDark.status).toBe(302);
+      staleDarkLocation = staleDark.headers.get('location');
+      expect(staleDarkLocation).toBe('/pengaturan/pratinjau-tema/render?theme=lontar&surface=katalog&mode=dark');
+      const staleActive = await app.request('/pengaturan/pratinjau-tema/render?active=1&surface=login&mode=dark', auth);
+      expect(staleActive.headers.get('location')).toBe('/pengaturan/pratinjau-tema/render?active=1&surface=login&mode=dark');
+      const staleInvalid = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing&mode=sepia', auth);
+      staleInvalidLocation = staleInvalid.headers.get('location');
+      expect(staleInvalidLocation).toBe('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing&mode=sepia');
+      const staleDefault = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing', auth);
+      expect(staleDefault.headers.get('location')).toBe('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing&mode=light');
+    } finally {
+      store.circulationSnapshot = snapshot;
+    }
+    const followedDark = await app.request(staleDarkLocation, auth);
+    expect(followedDark.status).toBe(200);
+    expect(await followedDark.text()).toContain('data-color-mode="dark"');
+    expect((await app.request(staleInvalidLocation, auth)).status).toBe(422);
     // Preview never applies: active theme is still the installed default.
     expect((await store.getConfig()).theme).toBe('editorial');
     const pengaturan = await (await app.request('/pengaturan', auth)).text();

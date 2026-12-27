@@ -318,7 +318,7 @@ export function createApp(store = makeStore(), env = process.env) {
       : THEMES.find(entry => entry.id === c.req.query('theme'));
     if (!theme) return c.text('Tema tidak valid.', 400);
     const snapshot = await store.circulationSnapshot();
-    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect(`/pengaturan/pratinjau-tema/render?${draft ? `draft=${encodeURIComponent(draft.id)}` : c.req.query('active') === '1' ? 'active=1' : `theme=${theme.id}`}&surface=${encodeURIComponent(c.req.query('surface') || 'landing')}`);
+    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect(`/pengaturan/pratinjau-tema/render?${draft ? `draft=${encodeURIComponent(draft.id)}` : c.req.query('active') === '1' ? 'active=1' : `theme=${theme.id}`}&surface=${encodeURIComponent(c.req.query('surface') || 'landing')}&mode=${encodeURIComponent(c.req.query('mode') || 'light')}`);
     const render = renderThemePreview(theme.package, {
       surface: c.req.query('surface') || 'landing',
       mode: c.req.query('mode') || 'light',
