@@ -7,8 +7,10 @@ Install the locked dependencies and run the same core checks as CI:
 ```sh
 bun install --frozen-lockfile
 bun test
-for file in src/*.js; do node --check "$file"; done
+find src scripts -name '*.js' -print0 | xargs -0 -n1 node --check
 ```
+
+For a release check, run `bun run release`, then `node scripts/check-release.js` with `TEST_MARIADB_URL` set to an empty disposable database. The command installs a synthetic library in that database and leaves the test data in place. Never point a test command at a real installation.
 
 Tests must be deterministic: use temporary directories, operating-system-assigned ports, bounded waits, and guaranteed process cleanup. Do not depend on external networks, shared local state, production data, or committed secrets.
 

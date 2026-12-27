@@ -457,7 +457,7 @@ test('settings in flight are rejected if a same-profile restore commits first', 
 test('Node server uses an isolated no-network environment, serves health, and exits cleanly', async () => {
   const dataDir = await tempDir('pk-node-smoke-');
   const inheritedEnv = { ...process.env, DATABASE_URL: 'mysql://must-not-be-inherited.invalid/test' };
-  const childEnv = { ...inheritedEnv, PORT: '0', HOST: '127.0.0.1', DATA_DIR: dataDir };
+  const childEnv = { ...inheritedEnv, PERPUSKU_DEMO: '1', NODE_ENV: 'test', PORT: '0', HOST: '127.0.0.1', DATA_DIR: dataDir };
   delete childEnv.DATABASE_URL;
   expect(inheritedEnv.DATABASE_URL).toContain('must-not-be-inherited.invalid');
   expect(childEnv.DATABASE_URL).toBeUndefined();
@@ -497,6 +497,42 @@ test('Node server uses an isolated no-network environment, serves health, and ex
   expect(result.signal).toBe('SIGTERM');
 }, 12000);
 
+const editVersion = html => {
+  const version = html.match(/name="recordVersion" value="([a-f0-9]{64})"/)?.[1];
+  expect(version).toBeTruthy();
+  return version;
+};
+
+test('an older edit tab cannot undo a lost copy, and restore invalidates even unchanged forms', async () => {
+  const { app, store, cookie } = await installAndLogin();
+  const { publicIdFor } = await import('../src/catalog-ui.js');
+  const fields = { title: 'Kumpulan Cerita', author: 'Sari', copies: 1 };
+  const record = await store.addRecord({ ...fields, kind: 'book' });
+  const path = `/katalog/${publicIdFor((await store.getConfig()).appSecret, record.id)}/edit`;
+  const read = async () => editVersion(await (await app.request(path, withCookie(cookie))).text());
+  const save = values => app.request(path, withCookie(cookie, form({ ...fields, ...values })));
+  const [first, second] = await Promise.all([read(), read()]);
+  expect(first).toBe(second);
+  expect((await save({ recordVersion: first, status_1: 'hilang' })).status).toBe(302);
+  const stale = await save({ recordVersion: second, status_1: '', shelf: 'Rak A1' });
+  expect(stale.status).toBe(409);
+  const html = await stale.text();
+  expect(html).toContain('Perubahan Anda belum disimpan');
+  expect(html).toContain('value="hilang" selected');
+  const current = editVersion(html);
+  expect(current).not.toBe(first);
+  expect((await save({ shelf: 'Rak A1', status_1: '' })).status).toBe(409);
+  const unchanged = (await store.listRecords()).find(r => r.id === record.id);
+  expect(unchanged.copyStatus).toEqual({ 1: 'hilang' });
+  expect(unchanged.shelf).toBeUndefined();
+  expect((await save({ recordVersion: current, status_1: 'hilang', shelf: 'Rak B2' })).status).toBe(302);
+  const beforeRestore = await read();
+  const backup = await store.exportAll();
+  await store.importAll(backup);
+  expect((await save({ recordVersion: beforeRestore, status_1: '' })).status).toBe(409);
+  expect(await store.exportAll()).toEqual(backup);
+});
+
 test('simple book edit + copy status: rusak cannot be lent, availability drops', async () => {
   const { app, store, cookie } = await installAndLogin();
   const created = await app.request('/api/records', withCookie(cookie, {
@@ -510,10 +546,12 @@ test('simple book edit + copy status: rusak cannot be lent, availability drops',
   const pub = publicIdFor(cfg.appSecret, record.id);
   const editPage = await app.request(`/katalog/${pub}/edit`, withCookie(cookie));
   expect(editPage.status).toBe(200);
-  expect(await editPage.text()).toContain('Status Eksemplar');
+  const html = await editPage.text();
+  expect(html).toContain('Status Eksemplar');
   const anon = await app.request(`/katalog/${pub}/edit`);
   expect(anon.status).toBe(302);
   const saved = await app.request(`/katalog/${pub}/edit`, withCookie(cookie, form({
+    recordVersion: editVersion(html),
     title: 'Buku Uji Revisi', author: 'Penulis', publisher: '', year: '2020', isbn: '',
     classification: '813', shelf: 'Rak A1', copies: '2', documentUrl: '', status_1: 'rusak', status_2: '',
   })));
@@ -550,7 +588,9 @@ test('edit invariant: shrink below loan history / status on active refused, no w
   const loan = await store.checkout(
     { loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 2, copyVersion: 0 }, revision);
   await store.checkin(loan.id, revision);
+  const recordVersion = editVersion(await (await app.request(`/katalog/${pub}/edit`, withCookie(cookie))).text());
   const shrink = await app.request(`/katalog/${pub}/edit`, withCookie(cookie, form({
+    recordVersion,
     title: 'Buku Riwayat', author: 'Penulis', publisher: '', year: '', isbn: '',
     classification: '', shelf: '', copies: '1', documentUrl: '', status_1: '',
   })));
@@ -564,6 +604,11 @@ test('edit invariant: shrink below loan history / status on active refused, no w
   // Race shape: checkout lands after the edit snapshot; store rechecks.
   const active = await store.checkout(
     { loanId: randomUUID(), memberId: member.id, recordId: record.id, copyNumber: 2, copyVersion: 1 }, revision);
+  const conflict = await app.request(`/katalog/${pub}/edit`, withCookie(cookie, form({
+    recordVersion, title: 'Diganti', author: 'Penulis', copies: '2', status_1: '', status_2: 'rusak',
+  })));
+  expect(conflict.status).toBe(409);
+  expect(await conflict.text()).toContain('statusnya tidak dapat diubah sampai kembali');
   await expect(store.updateRecord(record.id,
     { title: 'Diganti', author: 'Penulis', copies: 1, shelf: '', copyStatus: {} }))
     .rejects.toMatchObject({ status: 409 });

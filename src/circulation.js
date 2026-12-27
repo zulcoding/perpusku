@@ -11,31 +11,39 @@ export const memberCode = value => {
   return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(code) ? code.toUpperCase() : '';
 };
 export const copyCode = (recordId, copyNumber) => `${recordId}:${copyNumber}`;
+export const labelCode = (record, copyNumber) => record.copyCodes?.[copyNumber - 1] || copyCode(record.id, copyNumber);
 export const copiesOf = record => record.copies ?? 1;
 // Simple per-copy status for a small library: absent = lendable.
 // rusak/hilang/referensi copies exist in the catalog but cannot be lent.
 export const COPY_STATUSES = ['rusak', 'hilang', 'referensi'];
-export const copyStatusOf = (record, copyNumber) => {
+function copyStatuses(record) {
   // MariaDB JSON columns can arrive as raw LONGTEXT strings depending on
   // driver config; decode defensively so a rusak copy is never lendable
   // through an undecoded row (Dot #72 R2 P2).
-  let status = record?.copyStatus;
-  if (typeof status === 'string') { try { status = JSON.parse(status); } catch { return null; } }
+  const status = record?.copyStatus;
+  if (typeof status === 'string') { try { return JSON.parse(status); } catch { return null; } }
+  return status;
+}
+export const copyStatusOf = (record, copyNumber) => {
+  const status = copyStatuses(record);
   return COPY_STATUSES.includes(status?.[copyNumber]) ? status[copyNumber] : null;
 };
-export const unavailableCopies = record => {
-  let n = 0;
-  for (let i = 1; i <= copiesOf(record); i++) if (copyStatusOf(record, i)) n++;
-  return n;
-};
-// Canonical lendable count: a copy that is both on loan and marked
-// rusak/hilang/referensi is unavailable once, never twice (Mia #72 P3).
+// Count only exceptions, even for very large sets of school textbooks.
+// An active copy that also has a status must only be subtracted once.
 export const availableCopies = (record, activeCopyNumbers = []) => {
-  const active = new Set(activeCopyNumbers);
-  let n = 0;
-  for (let i = 1; i <= copiesOf(record); i++) if (!active.has(i) && !copyStatusOf(record, i)) n++;
-  return n;
+  const total = copiesOf(record);
+  const statuses = copyStatuses(record);
+  if (!statuses && activeCopyNumbers.length === 0) return total;
+  const unavailable = new Set();
+  const inRange = n => Number.isInteger(n) && n >= 1 && n <= total;
+  for (const n of activeCopyNumbers) if (inRange(n)) unavailable.add(n);
+  for (const [key, status] of Object.entries(statuses ?? {})) {
+    const n = Number(key);
+    if (inRange(n) && String(n) === key && COPY_STATUSES.includes(status)) unavailable.add(n);
+  }
+  return total - unavailable.size;
 };
+export const unavailableCopies = record => copiesOf(record) - availableCopies(record);
 export const isbnCode = value => String(value ?? '').trim().replace(/[\s-]/g, '').toUpperCase();
 const isBook = record => record.kind === 'book';
 const isUUID = value => typeof value === 'string' && UUID.test(value);
@@ -45,6 +53,12 @@ const validCopy = (record, copyNumber) => record && isBook(record) && Number.isI
 
 export class CirculationError extends Error {
   constructor(status, message) { super(message); this.status = status; }
+}
+
+export function importedCopyNumber(record, code) {
+  if (!record.copyCodes) return 0;
+  const match = code.toUpperCase();
+  return record.copyCodes.findIndex(item => item.toUpperCase() === match) + 1;
 }
 
 // An ISBN identifies a title, never a specific copy of a multi-copy title.
@@ -60,6 +74,10 @@ export function resolveCopy(records, value, { returning = false } = {}) {
     const copyNumber = Number(ordinal);
     if (/^[1-9]\d*$/.test(ordinal) && validCopy(record, copyNumber) && canScan(record)) return { record, copyNumber };
   } else {
+    for (const record of records) {
+      const copyNumber = importedCopyNumber(record, code);
+      if (copyNumber > 0 && canScan(record)) return { record, copyNumber };
+    }
     const isbn = isbnCode(code);
     if (/^(?:\d{9}[\dX]|\d{13})$/.test(isbn)) {
       const matches = records.filter(r => canScan(r) && isbnCode(r.isbn) === isbn);
@@ -83,6 +101,12 @@ export function registerMember(members, { code: input, name: rawName }) {
 export const isActive = loan => loan.returnedAt === null;
 export const activeLoan = (loans, recordId, copyNumber) => loans.find(l => isActive(l) && l.recordId === recordId && l.copyNumber === copyNumber);
 
+export function assertCopyLendable(record, copyNumber, active) {
+  if (active) throw new CirculationError(409, 'Eksemplar ini sedang dipinjam.');
+  const status = copyStatusOf(record, copyNumber);
+  if (status) throw new CirculationError(409, `Eksemplar ini berstatus ${status} dan tidak dapat dipinjam.`);
+}
+
 export function checkoutCopy(data, { loanId, memberId, recordId, copyNumber, copyVersion }) {
   if (!isUUID(loanId) || !isUUID(memberId) || typeof recordId !== 'string' || !Number.isInteger(copyNumber)) {
     throw new CirculationError(400, 'Konfirmasi peminjaman tidak valid. Pindai ulang buku.');
@@ -91,9 +115,7 @@ export function checkoutCopy(data, { loanId, memberId, recordId, copyNumber, cop
   if (!data.members.some(m => m.id === memberId)) throw new CirculationError(404, 'Anggota tidak ditemukan.');
   const record = data.records.find(r => r.id === recordId);
   if (!validCopy(record, copyNumber) || isDemoRecord(record)) throw new CirculationError(404, 'Kode buku tidak ditemukan di koleksi.');
-  if (activeLoan(data.loans, recordId, copyNumber)) throw new CirculationError(409, 'Eksemplar ini sedang dipinjam.');
-  const status = copyStatusOf(record, copyNumber);
-  if (status) throw new CirculationError(409, `Eksemplar ini berstatus ${status} dan tidak dapat dipinjam.`);
+  assertCopyLendable(record, copyNumber, activeLoan(data.loans, recordId, copyNumber));
   if (data.loans.filter(l => l.recordId === recordId && l.copyNumber === copyNumber).length !== copyVersion) {
     throw new CirculationError(409, 'Riwayat eksemplar berubah. Pindai ulang buku.');
   }
@@ -119,6 +141,12 @@ export function assertRecordEdit(current, fields, loans) {
   const copies = fields.copies ?? copiesOf(current);
   if (!Number.isInteger(copies) || copies < 1 || copies > 100000) {
     throw new CirculationError(400, 'Jumlah eksemplar tidak valid.');
+  }
+  if (Object.hasOwn(fields, 'copyCodes') && JSON.stringify(fields.copyCodes) !== JSON.stringify(current.copyCodes)) {
+    throw new CirculationError(409, 'Kode eksemplar yang terdaftar tidak dapat diubah lewat formulir buku.');
+  }
+  if (copies < (current.copyCodes?.length ?? 0)) {
+    throw new CirculationError(409, `Jumlah eksemplar tidak boleh kurang dari ${current.copyCodes.length} karena kode eksemplar sudah terdaftar.`);
   }
   if (fields.shelf !== undefined && fields.shelf !== null
     && (typeof fields.shelf !== 'string' || fields.shelf.length > 64)) {

@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertStoreContract } from '../src/storage/contracts.js';
-import { FileStore, hashPw, MySqlStore } from '../src/store.js';
+import { backupVersion, FileStore, hashPw, MySqlStore, recordEditVersion } from '../src/store.js';
 
 /** @param {import('../src/storage/contracts.js').CatalogRecord[]} records */
 const recordsById = records => [...records].sort((a, b) => a.id.localeCompare(b.id));
@@ -75,7 +75,11 @@ async function characterizeStore(open) {
 
   const restored = { ...backup, records: records.filter(r => r.title !== demo.title), config: { ...backup.config, libraryName: 'Perpustakaan Pulih' } };
   expect((await store.getConfigSnapshot()).gen).toBe(gen);
-  await store.importAll(restored, gen);
+  // Staff restores reject any change to the saved snapshot, not just generation changes.
+  const staleVersion = backupVersion({ ...backup, loans: [] });
+  await expect(store.importAll(restored, gen, { expectedVersion: staleVersion })).rejects.toMatchObject({ code: 'STALE' });
+  expect(backupVersion(await store.exportAll())).toBe(backupVersion(backup));
+  await store.importAll(restored, gen, { expectedVersion: backupVersion(backup) });
   const current = await store.getConfigSnapshot();
   expect(current.gen).toBe(gen + 1);
   expect(typeof current.config.circulationRevision).toBe('string');
@@ -115,7 +119,52 @@ async function characterizeStore(open) {
   expect(await store.exportAll()).toEqual(resetBackup);
   expect(await store.importRecords(updatedRows, liveFence)).toEqual({ inserted: 1, skipped: [] });
   expect((await store.checkout(newLoan, liveRevision, liveFence)).returnedAt).toBeNull();
+
+  // Same book contents after restore, but the original edit form is stale.
+  await expect(store.updateRecord(record.id, { ...fields, shelf: 'Lama' }, liveFence, recordEditVersion(record, revision)))
+    .rejects.toMatchObject({ status: 409 });
+  // Race two edits against one version. SQL writers use separate pools.
+  const version = recordEditVersion(record, liveRevision);
+  const results = await Promise.allSettled([store, logoutStore].map((writer, i) =>
+    writer.updateRecord(record.id, { ...fields, shelf: `Rak ${i}` }, liveFence, version)));
+  expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+  expect(results.find(r => r.status === 'rejected').reason).toMatchObject({ status: 409 });
+  const winner = results.find(r => r.status === 'fulfilled').value;
+  expect((await store.listRecords()).find(r => r.id === record.id).shelf).toBe(winner.shelf);
+
+  const assigned = await store.addRecord({ ...fields, title: 'Buku Berkode', copyCodes: ['E001', 'E002'] });
+  const edited = await store.updateRecord(assigned.id, { title: assigned.title, author: assigned.author, shelf: 'Rak C' },
+    liveFence, recordEditVersion(assigned, liveRevision));
+  expect(edited).toMatchObject({ copies: 2, copyCodes: ['E001', 'E002'], shelf: 'Rak C' });
+
+  // Restore across two INSERT batches, including both active and returned loans.
+  const batch = Array.from({ length: 101 }, (_, i) => ({
+    ...fields, _row: i + 1, title: 'Batch ' + i, copyCodes: ['OLD-' + i], copyStatus: { 2: 'rusak' },
+  }));
+  const imported = await store.importRecords([...batch, batch[0]], liveFence);
+  expect(imported.inserted).toBe(101);
+  expect(imported.skipped).toHaveLength(1);
+  const saved = await store.exportAll();
+  const versionBeforeRestore = backupVersion(saved);
+  for (const book of saved.records.filter(r => r.title.startsWith('Batch '))) {
+    const borrower = { ...member, id: randomUUID(), code: 'MEM-' + book.title.slice(6) };
+    saved.members.push(borrower);
+    saved.loans.push({ ...loan, id: randomUUID(), memberId: borrower.id, recordId: book.id, copyNumber: 1 });
+  }
+  await store.importAll(saved, liveFence, { expectedVersion: versionBeforeRestore, signOut: true });
+  const recovered = await open().exportAll();
+  expect(backupVersion(recovered)).toEqual(backupVersion(saved));
+  expect(recovered.records.find(r => r.title === 'Batch 100')).toMatchObject({ copyCodes: ['OLD-100'], copyStatus: { 2: 'rusak' } });
+  expect((await store.getConfig()).sessionEpoch).not.toBe(liveFence.sessionEpoch);
 }
+
+test('record edit version normalizes omitted metadata and covers copy codes and status', () => {
+  const base = { id: 'test', kind: 'book', title: 'Buku', author: 'Dewi', copies: 2, copyCodes: ['E001', 'E002'] };
+  const version = recordEditVersion(base, 'current');
+  expect(recordEditVersion({ ...base, year: null, isbn: '', publisher: '', copyStatus: {} }, 'current')).toBe(version);
+  expect(recordEditVersion({ ...base, copyCodes: ['E002', 'E001'] }, 'current')).not.toBe(version);
+  expect(recordEditVersion({ ...base, copyStatus: { 1: 'rusak' } }, 'current')).not.toBe(version);
+});
 
 test('storage contract checks callable port methods without opening an adapter', () => {
   const file = new FileStore('/unused');

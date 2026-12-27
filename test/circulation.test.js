@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../src/app.js';
+import { assertRecordEdit, availableCopies, unavailableCopies } from '../src/circulation.js';
 import { makeStore, FileStore, MySqlStore } from '../src/store.js';
 
 const installFields = { libraryName: 'Perpus <Sahabat>', profile: 'school', address: 'Jl. Buku', hours: '08.00–16.00 WIB', adminName: 'Admin Pribadi', adminEmail: 'pribadi@example.id', username: 'admin', password: 'password123', password2: 'password123' };
@@ -49,6 +50,38 @@ const loanToken = (request, book, member = 'AG-001') => preview(request, { mode:
 const returnToken = (request, book) => preview(request, { mode: 'kembali', book }, 'Konfirmasi Pengembalian');
 const backup = async request => (await request('/api/backup')).json();
 const addLoanBook = store => store.addRecord({ title: 'Buku Sirkulasi', author: 'Penulis', kind: 'book' });
+
+test('checkout rejects unavailable copies at scan and rechecks status at confirmation', () => withFile(async store => {
+  const { request } = await setup(store);
+  await addMember(request);
+  const record = await addLoanBook(store);
+  const code = `${record.id}:1`;
+  const beforeEdit = await loanToken(request, code);
+  for (const status of ['rusak', 'hilang', 'referensi']) {
+    await store.updateRecord(record.id, { title: record.title, author: record.author, copies: 1, copyStatus: { 1: status } });
+    const response = await scan(request, { mode: 'pinjam', member: 'AG-001', book: code });
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain(`berstatus ${status}`);
+    expect(html).not.toContain('name="preview"');
+  }
+  expect((await commit(request, beforeEdit)).status).toBe(409);
+  expect((await store.circulationSnapshot()).loans).toHaveLength(0);
+}));
+
+test('availability counts each unavailable copy once', () => {
+  const record = { copies: 100000, copyStatus: '{"1":"rusak","2":"hilang","100000":"referensi","4":"unknown"}' };
+  expect(availableCopies(record, [1, 3, 3, 0, 100001])).toBe(99996);
+  expect(unavailableCopies(record)).toBe(3);
+  expect(availableCopies({ copies: 100000 })).toBe(100000);
+});
+
+test('copy counts may change without dropping or reassigning registered codes', () => {
+  const assigned = { copies: 3, copyCodes: ['E001', 'E002'] };
+  expect(() => assertRecordEdit(assigned, { copies: 1 }, [])).toThrow('kode eksemplar sudah terdaftar');
+  expect(() => assertRecordEdit(assigned, { copyCodes: ['E002', 'E001'] }, [])).toThrow('tidak dapat diubah');
+  expect(() => assertRecordEdit(assigned, { copies: 2 }, [])).not.toThrow();
+});
 
 test('public pages expose aggregate data but keep staff pages and copy codes protected', () => withFile(async store => {
   const before = createApp(store, {});

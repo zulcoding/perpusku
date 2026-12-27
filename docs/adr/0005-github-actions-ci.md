@@ -5,15 +5,17 @@
 - **Deciders:** Project maintainers
 - **Amendments (2026-12-24):** Pinned Bun exactly with a deliberate upgrade policy. Added job-local MariaDB verification for [ADR-0007](0007-dual-database-sqlite-mariadb.md).
 
+- **Release checks** [ADR 0019](0019-hosted-runtime.md) adds a standalone Node package test and a workflow artifact after the SQL suite.
+
 ## Context
 
 PustakaKu relies on Bun for dependency installation and tests while promising a Node runtime exit. Pull requests need fast, deterministic feedback for both claims. The file-backed and Node smoke tests use temporary directories; SQL behavior also needs verification with a real database and no repository secrets.
 
 ## Decision
 
-Run one minimal GitHub Actions job on pushes to `main` and pull requests targeting `main`. Grant read-only repository contents permission. Check out the source, install exactly Bun `1.5.0` and Node 22, run `bun install --frozen-lockfile`, execute `bun test`, and check each source file with `for file in src/*.js; do node --check "$file"; done`.
+Run one minimal GitHub Actions job on pushes to `main` and pull requests targeting `main`. Grant read-only repository contents permission. Check out the source, install exactly Bun `1.5.0` and Node 22, run `bun install --frozen-lockfile`, execute `bun test`, and check each source file with `find src scripts -name '*.js' -print0 | xargs -0 -n1 node --check`.
 
-Set `packageManager` to `bun@1.5.0` to match the CI pin and `engines.bun` to `>=1.5.0` to declare the minimum Bun version. Do not track a floating Bun release. Bump the CI and `packageManager` pins together in a dedicated pull request with test evidence and a corresponding update to this ADR.
+Set `packageManager` to `bun@1.5.0` to match the CI pin and `engines.node` to `>=22` for the hosted runtime. Do not track a floating Bun release. Bump the CI and `packageManager` pins together in a dedicated pull request with test evidence and a corresponding update to this ADR.
 
 Include a deterministic Node startup/health/termination smoke test in the Bun test suite. It must use an operating-system-assigned port on loopback, an isolated temporary data directory, an environment with `DATABASE_URL` removed, bounded readiness polling, and guaranteed child-process cleanup including an awaited `SIGKILL` fallback. Keep CI free of deployment steps, external databases, and repository secrets.
 

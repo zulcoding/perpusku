@@ -1,0 +1,106 @@
+import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../src/app.js';
+import { resolveCopy } from '../src/circulation.js';
+import { resolveCopy as resolveDeskCopy } from '../src/mcp/circulation.js';
+import { parseCsv } from '../src/book-import.js';
+import { groupItems, planItems } from '../src/item-import.js';
+import { templateCsv } from '../src/import-ui.js';
+import { FileStore, MySqlStore, hashPw, validateBackup } from '../src/store.js';
+
+const csv = 'judul,pengarang,isbn,eksemplar,kode_eksemplar,rak\nBuku A,Penulis,9786021234563,1,E001,B2\nBuku A,Penulis,9786021234563,1,E002,B2';
+const groups = groupItems(parseCsv(csv));
+const demo = { title: 'Contoh', author: 'Tim', kind: 'demo' };
+const config = { installed: true, profile: 'school', libraryName: 'Perpus Uji', appSecret: randomUUID() };
+
+test('item format rejects ambiguous, duplicate, unlabeled, or incompatible stock', () => {
+  expect(groupItems(parseCsv(templateCsv(true)))[0].copyCodes).toEqual(['E001', 'E002']);
+  expect(groups).toHaveLength(1);
+  expect(groups[0]).toMatchObject({ shelf: 'B2', copies: 2, copyCodes: ['E001', 'E002'] });
+  for (const replacement of ['e001', '', '9786021234563', 'kode:2', 'E 001']) {
+    expect(() => groupItems(parseCsv(csv.replace('E002', replacement)))).toThrow();
+  }
+  for (const bad of [csv.replace('E001,B2','E001,B3'), csv.replace('1,E001', '2,E001'), csv.replace('Buku A','Buku B')]) {
+    expect(() => groupItems(parseCsv(bad))).toThrow();
+  }
+  expect(() => planItems([{ ...groups[0], copyCodes: undefined }], groups)).toThrow('Judul sudah ada');
+  expect(() => planItems([{ ...groups[0], isbn: '' }], groups)).toThrow('Kode eksemplar');
+});
+
+test('staff can reimport, print and scan existing labels and report the first conflicting CSV row', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'perpusku-item-'));
+  try {
+    const store = new FileStore(dir);
+    await store.install(config, 'admin', hashPw('test-password'), demo);
+    const app = createApp(store, { NODE_ENV: 'production', PUBLIC_ORIGIN: 'https://library.example' });
+    const headers = { origin: 'https://library.example' };
+    const login = await app.request('/login', { method: 'POST', headers, body: new URLSearchParams({ username: 'admin', password: 'test-password' }) });
+    expect(login.headers.get('set-cookie')).toContain('Secure');
+    expect(login.headers.get('set-cookie')).toContain('Max-Age=43200');
+    headers.cookie = login.headers.get('set-cookie').split(';')[0];
+    const upload = (body, extra = '') => app.request('/api/books/import' + extra, { method: 'POST', headers: { ...headers, 'content-type': 'text/csv' }, body });
+    expect(await (await upload(csv)).json()).toMatchObject({ inserted: 1, copies: 2 });
+    expect(await (await upload(csv)).json()).toMatchObject({ inserted: 0, skipped: 2 });
+    const bad = await upload(csv.replace('E002', 'e001'), '?redirect=1');
+    expect(bad.status).toBe(422);
+    expect(await bad.text()).toContain('Baris 2');
+    const mixed = await upload('judul,pengarang,rak\nBuku B,Budi,Rak C\nBuku C,,Rak B', '?redirect=1');
+    expect(await mixed.text()).toContain('pengarang wajib diisi');
+    const snapshot = await store.circulationSnapshot();
+    expect(snapshot.records.find(r => r.title === 'Buku B').shelf).toBe('Rak C');
+    expect(resolveCopy(snapshot.records, 'e002').copyNumber).toBe(2);
+    expect(resolveDeskCopy(snapshot, config, { copyCode: 'e002' }).copyNumber).toBe(2);
+    const labels = await (await app.request('/cetak/label?q=e002', { headers })).text();
+    expect(labels).toContain('E002');
+    expect(labels).not.toContain('E001');
+    const publicPage = await (await app.request('/katalog')).text();
+    expect(publicPage).not.toContain('E002');
+    const staffPage = await (await app.request('/katalog', { headers })).text();
+    expect(staffPage).not.toContain('/api/books/seed');
+    expect(staffPage).toContain('E002');
+    const before = await store.exportAll();
+    await store.importAll(before);
+    expect(resolveCopy(await store.listRecords(), 'E002').copyNumber).toBe(2);
+    const malformed = structuredClone(before);
+    malformed.records.find(r => r.copyCodes).copyCodes[1] = 'e001';
+    expect(() => validateBackup(malformed)).toThrow('duplicate backup item code');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+const sqlUrl = process.env.TEST_MARIADB_URL;
+test.skipIf(sqlUrl === undefined)('MariaDB rejects incomplete installations and concurrent duplicate labels atomically', async () => {
+  const mysql = (await import('mysql2/promise')).default;
+  const conn = await mysql.createConnection(sqlUrl);
+  const [tables] = await conn.query('SHOW TABLES');
+  if (tables.length) { await conn.end(); throw Error('Use an empty disposable test database'); }
+  const stores = [new MySqlStore(sqlUrl), new MySqlStore(sqlUrl)];
+  try {
+    const [store] = stores;
+    expect(await store.installationStatus()).toBe(false);
+    const pw = hashPw('test-password');
+    const setup = await Promise.all(stores.map(s => s.install(config, 'admin', pw, demo)));
+    expect(setup.sort()).toEqual([false, true]);
+    expect(await store.installationStatus()).toBe(true);
+    const results = await Promise.all(stores.map(s => s.importItems(groups)));
+    expect(results.map(r => r.inserted).sort()).toEqual([0, 1]);
+    const extra = Array.from({ length: 101 }, (_, index) => ({ title: 'Test ' + index, author: 'Tim', barcode: 'B' + index }));
+    await expect(store.importItems(groupItems([...extra, { title: 'Final', author: 'Tim', barcode: 'e001' }]))).rejects.toThrow('Kode eksemplar');
+    expect(await store.listRecords()).toHaveLength(2);
+    expect((await store.importItems(groupItems(extra))).inserted).toBe(101);
+    const backup = await store.exportAll();
+    await store.importAll(backup);
+    expect(resolveCopy(await store.listRecords(), 'E002').copyNumber).toBe(2);
+    await conn.query("DELETE FROM app_config WHERE k='main'");
+    await expect(store.installationStatus()).rejects.toThrow('Data instalasi');
+    await expect(store.install(config, 'other', pw, demo)).rejects.toThrow('Data instalasi');
+    expect(await store.listRecords()).toHaveLength(103);
+    expect(await store.findAdmin('admin')).toBeTruthy();
+  } finally {
+    await Promise.all(stores.map(s => s.pool?.end()));
+    await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config, schema_migrations');
+    await conn.end();
+  }
+}, 15000);

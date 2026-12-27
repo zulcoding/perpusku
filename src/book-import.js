@@ -3,6 +3,7 @@ const MAX_TEXT = { title: 255, author: 255, publisher: 255, isbn: 32, classifica
 const aliases = {
   title: ['judul', 'title'], author: ['pengarang', 'author', 'penulis'], publisher: ['penerbit', 'publisher'],
   year: ['tahun', 'year', 'tahun_terbit', 'publication_year'], isbn: ['isbn'],
+  shelf: ['rak', 'shelf', 'lokasi_rak'],
   classification: ['klasifikasi', 'classification', 'kelas'], copies: ['eksemplar', 'copies', 'jumlah'],
   documentUrl: ['document_url', 'documenturl', 'pdf_url', 'pdfurl', 'link_pdf', 'tautan_pdf', 'dokumen_url']
 };
@@ -34,6 +35,9 @@ export function normalizeBook(input, row) {
   const publisher = text(valueFor(input, 'publisher'), MAX_TEXT.publisher);
   const isbn = text(valueFor(input, 'isbn'), MAX_TEXT.isbn).replace(/[\s-]/g, '').toUpperCase();
   const classification = text(valueFor(input, 'classification'), MAX_TEXT.classification);
+  const rawShelf = valueFor(input, 'shelf');
+  const shelf = String(rawShelf ?? '').trim();
+  if (shelf.length > 64) return { error: { row, reason: 'rak terlalu panjang (maks. 64)' } };
   const rawYear = valueFor(input, 'year'); const rawCopies = valueFor(input, 'copies');
   const rawDocumentUrl = valueFor(input, 'documentUrl');
   const documentUrl = validDocumentUrl(rawDocumentUrl);
@@ -54,7 +58,7 @@ export function normalizeBook(input, row) {
     copies = Number(rawCopies);
     if (!Number.isInteger(copies) || copies < 1 || copies > 100000) return { error: { row, reason: 'eksemplar harus bilangan 1–100000' } };
   }
-  return { record: { _row: row, title, author, publisher, year, isbn, classification, copies, ...(documentUrl ? { documentUrl } : {}), kind: 'book' } };
+  return { record: { _row: row, title, author, publisher, year, isbn, classification, copies, ...(shelf ? { shelf } : {}), ...(documentUrl ? { documentUrl } : {}), kind: 'book' } };
 }
 
 function validIsbn(isbn) {
@@ -84,6 +88,7 @@ export function parseCsv(source) {
   while (rows.length && rows[rows.length - 1].every(v => !v.trim())) rows.pop();
   if (rows.length < 2) throw new Error('CSV harus memiliki header dan sedikitnya satu baris data');
   const headers = rows[0].map(keyName);
+  if (new Set(headers).size !== headers.length) throw new Error('nama kolom CSV tidak boleh berulang');
   if (!headers.includes('judul') && !headers.includes('title')) throw new Error('header judul tidak ditemukan');
   if (!headers.some(h => ['pengarang', 'author', 'penulis'].includes(h))) throw new Error('header pengarang tidak ditemukan');
   return rows.slice(1).filter(row => row.some(v => v.trim())).map(row => Object.fromEntries(headers.map((header, index) => [header, row[index] ?? ''])));

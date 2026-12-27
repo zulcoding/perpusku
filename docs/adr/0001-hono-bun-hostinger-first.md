@@ -5,6 +5,8 @@
 - **Deciders:** Project maintainers
 - **Amendment (2026-12-24):** [ADR-0007](0007-dual-database-sqlite-mariadb.md) allows Bun-only APIs inside the planned SQLite adapter; shared code and the MariaDB/Node lane remain portable.
 
+- **Amendment** [ADR 0019](0019-hosted-runtime.md) makes the prebuilt Node archive the hosted default and restricts JSON to local demos.
+
 ## Context
 
 PustakaKu needs a small web application that can be packaged for Hostinger's Web App offering while remaining practical to run and test locally. The current scope does not need workers, WebSockets, Redis, or a client-side application framework. The core must also avoid Bun-only APIs so a conventional Node host remains a usable exit path.
@@ -49,7 +51,7 @@ They could simplify some runtime code, but would remove the Node exit and make c
 
 ## Verification and follow-up
 
-- Run the Bun suite and check every source file in CI with `for file in src/*.js; do node --check "$file"; done`.
+- Run the Bun suite and check every source file in CI with `find src scripts -name '*.js' -print0 | xargs -0 -n1 node --check`.
 - Run a Node-process health smoke test without fixed ports or external services.
 - Keep `docs/COMPATIBILITY.md` honest about verified and unverified targets.
 - Create a superseding ADR if production hosting requires PHP, another database, or Bun-only features.

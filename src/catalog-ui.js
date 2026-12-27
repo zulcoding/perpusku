@@ -4,6 +4,7 @@ import { copiesView } from './circulation-ui.js';
 import { ddcClassLabel, ddcClassOf, isDdcClass } from './ddc-ui.js';
 import { validDocumentUrl } from './book-import.js';
 import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
+import { pageLinks, pageWindow } from './pagination.js';
 import { heroVariant, resolveTheme } from './themes/index.js';
 import { esc, icon, initials, numberLabel, publicFooter, publicHeader, shell, siteFrame } from './ui.js';
 
@@ -37,15 +38,16 @@ function bookCard({ record: b, active, copies, available }, staff, classificatio
   const detailHref = `/katalog/${publicIdFor(secret, b.id)}`;
   return `<article class="card book-card"><div class="book-top"><a class="cover tone-${tone}" href="${detailHref}" aria-label="Detail ${esc(b.title)}">${esc(initials(b.title))}</a><div class="book-title"><h3><a class="book-link" href="${detailHref}">${esc(b.title)}</a></h3><p>${esc(b.author)}</p></div></div>
     <div class="book-meta"><span class="badge">${esc(b.kind !== demoKind && b.classification ? classificationLabel(b.classification) : kindLabel(b.kind))}</span>${b.kind === 'book' ? `<span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia' : active.length ? 'Dipinjam' : 'Tidak tersedia'}</span>${staff ? `<small>${numberLabel(available)} dari ${numberLabel(copies)} tersedia</small>` : ''}` : '<span class="badge">Tidak dipinjamkan</span>'}</div>
-    ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}${staff && b.kind !== demoKind ? `<p class="book-extra">${b.shelf ? `Rak: ${esc(b.shelf)} · ` : ''}<a href="${detailHref}/edit">Edit buku &amp; status eksemplar</a></p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
+    ${b.publisher || b.year || b.isbn ? `<p class="book-extra">${[b.publisher, b.year, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
+    ${b.shelf && b.kind !== demoKind ? `<p class="book-extra">Lokasi · ${esc(b.shelf)}</p>` : ''}
+    ${staff && b.kind !== demoKind ? `<p class="book-extra"><a href="${detailHref}/edit">Edit buku &amp; status eksemplar</a></p>` : ''}${staff && b.kind === 'book' ? copiesView(b, active) : ''}</article>`;
 }
 export const bookGrid = (items, { staff = false, classificationLabel = value => value, secret = '' } = {}) => `<div class="bookgrid">${items.map(item => bookCard(item, staff, classificationLabel, secret)).join('')}</div>`;
 export const searchBox = (q, placeholder, id) => `<div class="search">${icon('search')}<input type="search" name="q" maxlength="255" ${id ? `id="${id}"` : 'aria-label="Cari koleksi"'} value="${esc(q)}" placeholder="${placeholder}"></div>`;
 
-// previewLimit (slice 2 admin preview): bound rendered cards + filter
-// options deterministically so a large real catalog cannot blow the
-// preview byte cap; the results line reports the true totals. Live
-// catalog passes no limit and is unchanged.
+export const CATALOG_PAGE_SIZE = 36;
+
+// Theme previews use their own fixed first page and bounded filter options.
 export function catalogView(items, query, staff, secret = '', { previewLimit = 0 } = {}) {
   if (!staff) items = publicItems(items);
   const q = (query.q || '').slice(0, 255);
@@ -66,12 +68,15 @@ export function catalogView(items, query, staff, secret = '', { previewLimit = 0
   const options = (values, selected, label = v => v) => values.map(value => `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label(value))}</option>`).join('');
   const matches = items.filter(({ record: b, available }) => (!kind || b.kind === kind) && matchesCategory(b.classification) && (!inStock || available > 0) && matchesText(b))
     .sort((a, b) => (newest ? yearOrder : titleOrder)(a.record, b.record));
+  const page = pageWindow(matches.length, previewLimit || CATALOG_PAGE_SIZE, previewLimit ? 1 : query.page);
+  const filters = Object.fromEntries(Object.entries({ q, kind, kategori: category, sort: newest ? 'terbaru' : '', tersedia: inStock ? '1' : '' }).filter(([, value]) => value));
   let classFilter = '';
   if (ddcClass) {
-    const otherFilters = new URLSearchParams(Object.entries({ q, kind, kategori: category, sort: newest ? 'terbaru' : '', tersedia: inStock ? '1' : '' }).filter(([, value]) => value)).toString();
+    const otherFilters = new URLSearchParams(filters).toString();
     const href = otherFilters ? `/katalog?${otherFilters}` : '/katalog';
     const label = esc(ddcClassLabel(ddcClass));
     classFilter = `<a class="btn ghost" href="${esc(href)}" aria-label="Hapus filter kelas: ${label}">Kelas: ${label} ×</a>`;
+    filters.kelas = ddcClass;
   }
   return `<form class="card catalog-form" method="get" action="/katalog">
     ${ddcClass ? `<input type="hidden" name="kelas" value="${ddcClass}">` : ''}
@@ -81,7 +86,8 @@ export function catalogView(items, query, staff, secret = '', { previewLimit = 0
     <div><label for="catalog-sort">Urutkan</label><select id="catalog-sort" name="sort"><option value="judul">Judul (A–Z)</option><option value="terbaru"${newest ? ' selected' : ''}>Terbaru (tahun terbit)</option></select></div>
     <label class="stock-toggle"><input name="tersedia" type="checkbox" value="1"${inStock ? ' checked' : ''}> Hanya tersedia</label><div class="action-row filter-actions">${classFilter}<button class="primary">Terapkan</button>${q || kind || category || ddcClass || newest || inStock ? '<a class="btn ghost" href="/katalog">Atur ulang</a>' : ''}</div></form>
     <p class="results-count">${previewLimit && matches.length > previewLimit ? `Pratinjau menampilkan ${numberLabel(previewLimit)} dari ${numberLabel(matches.length)} judul (total katalog ${numberLabel(items.length)}); tema yang sama berlaku untuk seluruh katalog.` : `${numberLabel(matches.length)} dari ${numberLabel(items.length)} judul`}</p>
-    ${matches.length ? bookGrid(previewLimit ? matches.slice(0, previewLimit) : matches, { staff, secret }) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}`;
+    ${matches.length ? bookGrid(matches.slice(page.start, page.end), { staff, secret }) : `<div class="card empty-state"><h3>${items.length ? 'Tidak ada buku yang cocok.' : 'Belum ada koleksi.'}</h3><p>${items.length ? 'Coba kata kunci lain atau atur ulang filter.' : 'Koleksi akan tampil di sini setelah ditambahkan.'}</p></div>`}
+    ${previewLimit ? '' : pageLinks('/katalog', filters, page, 'Halaman katalog')}`;
 }
 
 export function publicCatalog(cfg, content) {
@@ -91,7 +97,7 @@ export function publicCatalog(cfg, content) {
 }
 
 export const addBookPanel = `<details class="card member-add"><summary>+ Tambah Koleksi</summary><form method="post" action="/api/records" id="add-record" hidden>
-  <div class="form-grid"><div class="field"><label for="record-title">Judul</label><input id="record-title" name="title" required></div><div class="field"><label for="record-author">Pengarang</label><input id="record-author" name="author" required></div><div class="field"><label for="record-publisher">Penerbit</label><input id="record-publisher" name="publisher"></div><div class="field"><label for="record-year">Tahun</label><input id="record-year" name="year" inputmode="numeric"></div><div class="field"><label for="record-isbn">ISBN</label><input id="record-isbn" name="isbn"></div><div class="field"><label for="record-classification">Klasifikasi (DDC)</label><input id="record-classification" name="classification" placeholder="813"></div><div class="field"><label for="record-copies">Eksemplar</label><input id="record-copies" name="copies" type="number" min="1" value="1"></div><div class="field"><label for="record-document">Tautan dokumen/PDF (https)</label><input id="record-document" name="documentUrl" type="url" placeholder="https://…"></div></div><button class="primary">Simpan Koleksi</button> <span class="danger" role="alert"></span></form><noscript><p class="hint">Aktifkan JavaScript untuk menambah satu judul, atau gunakan impor CSV / JSON.</p></noscript></details>
+  <div class="form-grid"><div class="field"><label for="record-title">Judul</label><input id="record-title" name="title" required></div><div class="field"><label for="record-author">Pengarang</label><input id="record-author" name="author" required></div><div class="field"><label for="record-publisher">Penerbit</label><input id="record-publisher" name="publisher"></div><div class="field"><label for="record-year">Tahun</label><input id="record-year" name="year" inputmode="numeric"></div><div class="field"><label for="record-isbn">ISBN</label><input id="record-isbn" name="isbn"></div><div class="field"><label for="record-classification">Klasifikasi (DDC)</label><input id="record-classification" name="classification" placeholder="813"></div><div class="field"><label for="record-shelf">Rak / lokasi</label><input id="record-shelf" name="shelf" maxlength="64" placeholder="Rak A1"></div><div class="field"><label for="record-copies">Eksemplar</label><input id="record-copies" name="copies" type="number" min="1" value="1"></div><div class="field"><label for="record-document">Tautan dokumen/PDF (https)</label><input id="record-document" name="documentUrl" type="url" placeholder="https://…"></div></div><button class="primary">Simpan Koleksi</button> <span class="danger" role="alert"></span></form><noscript><p class="hint">Aktifkan JavaScript untuk menambah satu judul, atau gunakan impor CSV / JSON.</p></noscript></details>
   <script>{const form=document.getElementById('add-record');form.hidden=false;form.addEventListener('submit',async event=>{event.preventDefault();const button=form.querySelector('button'),message=form.querySelector('[role=alert]');if(button.disabled)return;button.disabled=true;message.textContent='';try{const response=await fetch(form.action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});if(response.status===400){message.textContent=await response.text();button.disabled=false;return;}if(!response.ok)throw new Error();location.assign('/katalog');}catch{message.textContent='Penyimpanan tidak terkonfirmasi. Periksa katalog sebelum mencoba lagi.';button.disabled=false;}});}</script>`;
 
 export function citationFor(b) {
@@ -109,7 +115,7 @@ export function bookDetail(cfg, item, related = []) {
   const rows = [
     ['Pengarang', b.author], ['Penerbit', b.publisher], ['Tahun terbit', b.year],
     ['ISBN', b.isbn], ['Klasifikasi', b.classification && `${b.classification}${ddcClass ? ` · ${ddcClassLabel(ddcClass)}` : ''}`],
-    ['Jenis', kindLabel(b.kind)]
+    ['Jenis', kindLabel(b.kind)], ['Rak / lokasi', b.shelf]
   ].filter(([, v]) => v !== undefined && v !== null && v !== '');
   const availability = b.kind === 'book'
     ? `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin:1rem 0"><div class="stat"><div class="num">${numberLabel(copies)}</div><div class="lbl">Total eksemplar</div></div><div class="stat"><div class="num">${numberLabel(available)}</div><div class="lbl">Tersedia</div></div><div class="stat"><div class="num">${numberLabel(active.length)}</div><div class="lbl">Sedang dipinjam</div></div></div><p><span class="badge ${available ? 'accent' : 'warn'}">${available ? 'Tersedia untuk dipinjam' : active.length >= copies ? 'Semua eksemplar sedang dipinjam' : 'Tidak tersedia untuk dipinjam'}</span></p>`
@@ -128,15 +134,16 @@ export function bookDetail(cfg, item, related = []) {
 }
 
 const STATUS_LABEL = { rusak: 'Rusak', hilang: 'Hilang', referensi: 'Referensi (tidak dipinjamkan)' };
-export function bookEditView(record, active) {
+export function bookEditView(record, active, version) {
   const activeCopies = new Set(active.map(l => l.copyNumber));
   const rows = Array.from({ length: copiesOf(record) }, (_, i) => i + 1).map(n => {
     const status = copyStatusOf(record, n);
     const onLoan = activeCopies.has(n);
-    return `<div class="field"><label for="status-${n}">Eksemplar ${n}${onLoan ? ' (sedang dipinjam)' : ''}</label><select id="status-${n}" name="status_${n}"${onLoan ? ' disabled' : ''}><option value=""${!status ? ' selected' : ''}>Tersedia dipinjam</option>${Object.entries(STATUS_LABEL).map(([v, label]) => `<option value="${v}"${status === v ? ' selected' : ''}>${label}</option>`).join('')}</select></div>`;
+    const code = record.copyCodes?.[n - 1];
+    return `<div class="field"><label for="status-${n}">Eksemplar ${n}${code ? ` · <code>${esc(code)}</code>` : ''}${onLoan ? ' (sedang dipinjam)' : ''}</label><select id="status-${n}" name="status_${n}"${onLoan ? ' disabled' : ''}><option value=""${!status ? ' selected' : ''}>${onLoan ? 'Sedang dipinjam' : 'Tersedia dipinjam'}</option>${Object.entries(STATUS_LABEL).map(([v, label]) => `<option value="${v}"${status === v ? ' selected' : ''}>${label}</option>`).join('')}</select></div>`;
   }).join('');
   const field = (label, name, value = '', attrs = '') => `<div class="field"><label for="edit-${name}">${label}</label><input id="edit-${name}" name="${name}" value="${esc(value ?? '')}" ${attrs}></div>`;
-  return `<form class="card" method="post"><h3>Edit Buku</h3><div class="form-grid">
+  return `<form class="card" method="post"><input type="hidden" name="recordVersion" value="${esc(version)}"><h3>Edit Buku</h3><div class="form-grid">
     ${field('Judul', 'title', record.title, 'required maxlength="255"')}
     ${field('Pengarang', 'author', record.author, 'required maxlength="255"')}
     ${field('Penerbit', 'publisher', record.publisher)}
@@ -144,7 +151,7 @@ export function bookEditView(record, active) {
     ${field('ISBN', 'isbn', record.isbn)}
     ${field('Klasifikasi (DDC)', 'classification', record.classification)}
     ${field('Rak / lokasi', 'shelf', record.shelf, 'maxlength="64" placeholder="Rak A1"')}
-    ${field('Jumlah eksemplar', 'copies', copiesOf(record), 'type="number" min="1" max="100000" required')}
+    ${field('Jumlah eksemplar', 'copies', copiesOf(record), `type="number" min="${record.copyCodes?.length || 1}" max="100000" required`)}
     ${field('Tautan dokumen/PDF (https)', 'documentUrl', record.documentUrl, 'type="url" placeholder="https://…"')}
     </div><h3>Status Eksemplar</h3><div class="form-grid">${rows}</div>
     <p class="hint">Eksemplar rusak/hilang/referensi tetap tampil di katalog tetapi tidak dapat dipinjam dan tidak dihitung tersedia.</p>

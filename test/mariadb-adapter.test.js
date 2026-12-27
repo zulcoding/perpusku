@@ -28,10 +28,10 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_
     expect(await store.install(config, 'admin', hashPw('test-password'), { title: 'Contoh', author: 'Tim', kind: 'book' })).toBe(true);
 
     const [migrations] = await conn.query('SELECT version, checksum FROM schema_migrations ORDER BY version');
-    expect(migrations.map(m => m.version)).toEqual([1, 2]);
+    expect(migrations.map(m => m.version)).toEqual([1, 2, 3]);
     for (const m of migrations) expect(m.checksum).toMatch(/^[0-9a-f]{64}$/);
     const [freshColumns] = await conn.query('SHOW COLUMNS FROM records');
-    expect(freshColumns.map(c => c.Field)).toEqual(expect.arrayContaining(['shelf', 'copy_status']));
+    expect(freshColumns.map(c => c.Field)).toEqual(expect.arrayContaining(['shelf', 'copy_status', 'copy_codes']));
 
     const [checks] = await conn.query(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
       WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loans' AND CONSTRAINT_TYPE='CHECK'`);
@@ -72,7 +72,19 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_
 
     // Returned history for the same copy coexists; checkin frees the copy.
     await insertRaw(randomUUID(), member.id, record.id, loan.loanedAt);
+    // Catalog requests need the active copy only. The landing page adds
+    // the member count, and print pages each receive just their own list.
+    const catalog = await store.catalogRead('catalog');
+    expect(catalog.revision).toBe(revision);
+    expect(catalog.loans).toEqual([{ recordId: record.id, copyNumber: 1, returnedAt: null }]);
+    expect(catalog).not.toHaveProperty('members');
+    const landing = await store.catalogRead('landing');
+    expect(landing.memberCount).toBe(1);
+    expect(landing).not.toHaveProperty('members');
+    expect(await store.catalogRead('labels')).toEqual({ revision, records: catalog.records });
+    expect(await store.catalogRead('cards')).toEqual({ revision, members: [{ code: 'AG-001', name: 'Dewi' }] });
     const returned = await store.checkin(loan.id, revision);
+    expect((await store.catalogRead('catalog')).loans).toEqual([]);
     expect(typeof returned.returnedAt).toBe('string');
     const [[returnedRow]] = await conn.query('SELECT active_copy AS activeCopy FROM loans WHERE id=?', [loan.id]);
     expect(returnedRow.activeCopy).toBeNull();
@@ -123,9 +135,9 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${name} (TEST_MARIADB_
     await conn.query('ALTER TABLE records DROP COLUMN shelf, DROP COLUMN copy_status');
     expect(await open().getConfig()).toEqual(config);
     const [upgraded] = await conn.query('SELECT version FROM schema_migrations ORDER BY version');
-    expect(upgraded).toEqual([{ version: 1 }, { version: 2 }]);
+    expect(upgraded).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
     const [upgradedColumns] = await conn.query('SHOW COLUMNS FROM records');
-    expect(upgradedColumns.map(c => c.Field)).toEqual(expect.arrayContaining(['shelf', 'copy_status']));
+    expect(upgradedColumns.map(c => c.Field)).toEqual(expect.arrayContaining(['shelf', 'copy_status', 'copy_codes']));
 
     // Tampered migration checksum refuses startup instead of guessing.
     await conn.query("UPDATE schema_migrations SET checksum=REPEAT('0',64) WHERE version=1");
@@ -178,7 +190,7 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${legacyName} (TEST_MA
       WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME='loans'`);
     expect(fks.map(f => f.name).sort()).toEqual(['fk_loans_member', 'fk_loans_record']);
     const [migrations] = await conn.query('SELECT version FROM schema_migrations ORDER BY version');
-    expect(migrations).toEqual([{ version: 1 }, { version: 2 }]);
+    expect(migrations).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
     const snapshot = await store.circulationSnapshot();
     expect(snapshot.members).toHaveLength(1);
     expect(snapshot.loans).toHaveLength(2);
@@ -215,7 +227,7 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${preCirculationName} 
       WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME='loans'`);
     expect(fks.map(f => f.name).sort()).toEqual(['fk_loans_member', 'fk_loans_record']);
     const [migrations] = await conn.query('SELECT version FROM schema_migrations ORDER BY version');
-    expect(migrations).toEqual([{ version: 1 }, { version: 2 }]);
+    expect(migrations).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
     const snapshot = await store.circulationSnapshot();
     expect(snapshot.records).toHaveLength(1);
     expect(snapshot.records[0]).toMatchObject({ title: 'Buku Lama', copies: 1 });
@@ -242,7 +254,7 @@ test.skipIf(sqlUrl === undefined)(sqlUrl === undefined ? `${bigNumberName} (TEST
     // bigNumberStrings; migration must normalize both before comparing.
     await store.ready();
     const [migrations] = await conn.query('SELECT version FROM schema_migrations ORDER BY version');
-    expect(migrations).toEqual([{ version: 1 }, { version: 2 }]);
+    expect(migrations).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
   } finally {
     await store.pool?.end().catch(() => {});
     await conn.query('DROP TABLE IF EXISTS loans, members, records, admins, app_config, schema_migrations').catch(() => {});
