@@ -15,6 +15,9 @@ const metadataFields = ['kind', 'title', 'author', 'publisher', 'year', 'isbn', 
 // MariaDB omits NULL fields on read; the normalized import may use empty
 // strings instead. Copy status and generated copies are not part of the upload.
 const sameMetadata = (a, b) => metadataFields.every(key => (a[key] ?? '') === (b[key] ?? ''));
+// A code's index identifies a physical copy; only letter case may differ.
+const sameCodes = (a, b) => Array.isArray(a) && a.length === b.length
+  && a.every((code, index) => code.toUpperCase() === b[index].toUpperCase());
 
 // Reserve the generated record:number syntax and ISBN-shaped scans so
 // staff never get a different physical copy when scanning an old label.
@@ -43,7 +46,7 @@ export function groupItems(rows) {
   const groups = new Map(), used = new Set();
   for (const [idx, input] of rows.entries()) {
     const row = idx + 1;
-    const { record, error } = normalizeBook(input, row);
+    const { record, error } = normalizeBook(input, row, { strictAliases: true });
     if (error) reject(row, error.reason);
     const keys = codeColumns(input);
     if (keys.length !== 1 || typeof input[keys[0]] !== 'string') reject(row, 'Gunakan satu kolom kode_eksemplar bertipe teks untuk setiap baris.');
@@ -78,7 +81,7 @@ export function planItems(current, groups) {
     const key = recordKey(book);
     if (titles.has(key)) {
       const prior = titles.get(key);
-      if (!prior || !sameMetadata(prior, book) || JSON.stringify(prior.copyCodes) !== JSON.stringify(book.copyCodes)) {
+      if (!prior || !sameMetadata(prior, book) || !sameCodes(prior.copyCodes, book.copyCodes)) {
         reject(_row, 'Judul sudah ada dengan data atau kode berbeda. Periksa koleksi sebelum mengimpor.');
       }
       skipped += book.copies;

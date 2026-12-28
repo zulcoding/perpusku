@@ -41,7 +41,7 @@ async function withStaffImport(run) {
     expect(login.headers.get('set-cookie')).toContain('Secure');
     expect(login.headers.get('set-cookie')).toContain('Max-Age=43200');
     headers.cookie = login.headers.get('set-cookie').split(';')[0];
-    const upload = (body, extra = '') => app.request('/api/books/import' + extra, { method: 'POST', headers: { ...headers, 'content-type': 'text/csv' }, body });
+    const upload = (body, extra = '', type = 'text/csv') => app.request('/api/books/import' + extra, { method: 'POST', headers: { ...headers, 'content-type': type }, body });
     await run({ app, store, headers, upload });
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
@@ -61,6 +61,82 @@ test('item CSV rejects extra or missing fields before saving any row, but accept
   expect(quoted.status).toBe(200);
   expect(await quoted.json()).toMatchObject({ inserted: 1, copies: 1 });
   expect(resolveCopy(await store.listRecords(), 'E001').record).toMatchObject({ title: 'Cerita, Desa', author: 'Penulis' });
+}));
+
+test('malformed CSV quotes reject the upload before saving any record', () => withStaffImport(async ({ store, upload }) => {
+  const before = await store.listRecords();
+  const prefix = 'judul,pengarang,barcode,rak\r\nBuku Baru,Penulis,E002,A1\r\n';
+  for (const barcode of ['E"009"', '"E009"tail', ' "E009"', '"E009" ', '"E009']) {
+    const response = await upload(prefix + `Buku Quote,Penulis,${barcode},B2`);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.toLowerCase()).toContain('kutip');
+    expect(await store.listRecords()).toEqual(before);
+  }
+}));
+
+test('strict CSV still accepts escaped quotes, quoted separators and multiline values', () => {
+  const records = parseCsv('\uFEFF"Title";"Penulis";"Barcode";"Catatan,,,,"\r\n"Desa; ""Damai""\r\nLestari";Penulis;"E009";"akhir"');
+  expect(records).toEqual([{ title: 'Desa; "Damai"\r\nLestari', penulis: 'Penulis', barcode: 'E009', 'catatan,,,,': 'akhir' }]);
+  expect(groupItems(records)[0]).toMatchObject({ title: 'Desa; "Damai" Lestari', copyCodes: ['E009'] });
+});
+
+test('conflicting shelf aliases cancel a retry batch before saving new titles', () => withStaffImport(async ({ store, upload }) => {
+  expect((await upload('judul,pengarang,barcode,rak\nCerita Desa,Penulis,E001,B2')).status).toBe(200);
+  const before = await store.listRecords();
+  const response = await upload('judul,pengarang,barcode,rak,shelf\nBuku Baru,Penulis,E002,A1,\nCerita Desa,Penulis,E001,B2,C3');
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ inserted: 0, copies: 0, details: {
+    errors: [{ row: 2, reason: expect.stringContaining('rak') }],
+  } });
+  expect(await store.listRecords()).toEqual(before);
+}));
+
+test('conflicting item metadata aliases and multiple barcode columns reject the same batch', () => withStaffImport(async ({ store, upload }) => {
+  const before = await store.listRecords();
+  const valid = { judul: 'Buku Baru', pengarang: 'Penulis', barcode: 'E002' };
+  const candidate = { judul: 'Cerita Desa', pengarang: 'Penulis', barcode: 'E001' };
+  const conflicts = [
+    [{ title: 'Judul Lain' }, 'judul'],
+    [{ penulis: 'Penulis Lain' }, 'pengarang'],
+    [{ penerbit: 'Penerbit A', publisher: 'Penerbit B' }, 'penerbit'],
+    [{ tahun: 2022, 'Publication Year': 2023 }, 'tahun'],
+    [{ isbn: '9786021234563', ISBN: '0306406152' }, 'isbn'],
+    [{ 'Lokasi Rak': 'B2', lokasi_rak: 'C3' }, 'rak'],
+    [{ klasifikasi: '813', kelas: '814' }, 'klasifikasi'],
+    [{ jumlah: 1, copies: 2 }, 'eksemplar'],
+    [{ pdf_url: 'https://example.org/a.pdf', documentUrl: 'https://example.org/b.pdf' }, 'document_url'],
+    [{ item_code: 'E003' }, 'kode_eksemplar'],
+  ];
+  for (const [aliases, field] of conflicts) {
+    const response = await upload(JSON.stringify([valid, { ...candidate, ...aliases }]), '', 'application/json');
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ inserted: 0, copies: 0, details: {
+      errors: [{ row: 2, reason: expect.stringContaining(field) }],
+    } });
+    expect(await store.listRecords()).toEqual(before);
+  }
+  const accepted = await upload(JSON.stringify([{ ...valid, title: ' Buku Baru ', pengarang: ' ', author: 'Penulis', rak: '', shelf: 'A1' }]), '', 'application/json');
+  expect(accepted.status).toBe(200);
+  expect(resolveCopy(await store.listRecords(), 'E002').record).toMatchObject({ title: 'Buku Baru', author: 'Penulis', shelf: 'A1' });
+}));
+
+test('case-only barcode retries skip existing copies without changing their labels or order', () => withStaffImport(async ({ store, upload }) => {
+  expect((await upload(csv.replace('E002', 'e002'))).status).toBe(200);
+  const changedCase = csv.replace('E001', 'e001');
+  const response = await upload(changedCase + '\nBuku Baru,Penulis,,1,E003,A1');
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ inserted: 1, copies: 1, skipped: 2 });
+  const snapshot = await store.listRecords();
+  expect(resolveCopy(snapshot, 'e001').record.copyCodes).toEqual(['E001', 'e002']);
+  expect(resolveCopy(snapshot, 'E002').copyNumber).toBe(2);
+  expect(resolveCopy(snapshot, 'E003').record.title).toBe('Buku Baru');
+
+  const [header, first, second] = changedCase.split('\n');
+  for (const retry of [[header, second, first], [header, first], [header, first, second.replace('E002', 'E009')]]) {
+    const rejected = await upload([...retry, 'Buku Lain,Penulis,,1,E004,A1'].join('\n'));
+    expect(rejected.status).toBe(422);
+    expect(await store.listRecords()).toEqual(snapshot);
+  }
 }));
 
 test('a shelf conflict cancels the whole upload while identical labeled rows are skipped', () => withStaffImport(async ({ store, upload }) => {
@@ -135,6 +211,9 @@ test.skipIf(sqlUrl === undefined)('MariaDB rejects incomplete installations and 
     expect(results.map(r => r.inserted).sort()).toEqual([0, 1]);
     expect(results.find(r => r.inserted === 0).skipped).toBe(2);
     const before = await store.listRecords();
+    const caseRetry = groupItems(parseCsv(csv.replace('E001', 'e001').replace('E002', 'e002')));
+    expect(await store.importItems(caseRetry)).toMatchObject({ inserted: 0, skipped: 2 });
+    expect(await store.listRecords()).toEqual(before);
     const [header, ...rows] = csv.replaceAll(',B2', ',C3').split('\n');
     const shelfConflict = groupItems(parseCsv([header, 'Buku Baru,Penulis,,1,E003,A1', ...rows].join('\n')));
     await expect(store.importItems(shelfConflict)).rejects.toMatchObject({ code: 'ITEM_IMPORT', row: 2 });
