@@ -10,6 +10,7 @@ import { parseCsv } from '../src/book-import.js';
 import { groupItems, planItems } from '../src/item-import.js';
 import { templateCsv } from '../src/import-ui.js';
 import { FileStore, MySqlStore, hashPw, validateBackup } from '../src/store.js';
+import { circulationView } from '../src/circulation-ui.js';
 
 const csv = 'judul,pengarang,isbn,eksemplar,kode_eksemplar,rak\nBuku A,Penulis,9786021234563,1,E001,B2\nBuku A,Penulis,9786021234563,1,E002,B2';
 const groups = groupItems(parseCsv(csv));
@@ -136,6 +137,55 @@ test('camera book filter accepts imported labels including E019 without acceptin
   for (const code of ['Aß-1', 'https://example.org', 'A'.repeat(65), '/E019']) expect(scanShapeOk(code, 'book')).toBe(false);
   expect(scanShapeOk('A.1/B_2-C', 'member')).toBe(false);
 }));
+
+test('camera competition prefers known library labels over foreign barcodes', () => withStaffImport(async ({ app, headers, upload }) => {
+  expect((await upload('judul,pengarang,barcode,isbn\nCerita Desa,Penulis,E019,978-602-123456-3\nCerita Kota,Penulis,E020,978-602-654321-9\nCerita Kota,Penulis,E021,978-602-654321-9\nCerita Ritel,Penulis,96385074,', '', 'text/csv')).status).toBe(200);
+  const html = await (await app.request('/sirkulasi?mode=kembali', { headers })).text();
+  const block = html.match(/const knownCopyScans = new Set\([\s\S]*?const checksumOk/);
+  expect(block).not.toBeNull();
+  const { knownScan, preferKnownScans, selectScanValues } = new Function(`${block[0].replace(/const checksumOk$/, '')}; return { knownScan, preferKnownScans, selectScanValues };`)();
+  expect(knownScan('e019', 'book')).toBe(true);
+  expect(knownScan('9786021234563', 'book')).toBe(true);
+  expect(knownScan('E999', 'book')).toBe(false);
+  expect(knownScan('E-019', 'book')).toBe(false);
+  expect(preferKnownScans(['E-019', 'E019'], 'book')).toEqual(['E019']);
+  // Foreign code beside a known label no longer blocks the frame.
+  expect(preferKnownScans(['E999', 'E019'], 'book')).toEqual(['E019']);
+  // Unknown-only frames keep old behavior (server answers not-found).
+  expect(preferKnownScans(['E999'], 'book')).toEqual(['E999']);
+  expect(preferKnownScans(['ZZ-9'], 'member')).toEqual(['ZZ-9']);
+  // Multi-copy ISBN is title-level: it must not block its own copy
+  // label in the same frame (Dot PR#76 P2); two real labels still both
+  // compete (ambiguity preserved).
+  expect(knownScan('9786026543219', 'book')).toBe(false);
+  expect(preferKnownScans(['9786026543219', 'E020'], 'book')).toEqual(['E020']);
+  expect(preferKnownScans(['E020', 'E021'], 'book')).toEqual(['E020', 'E021']);
+  // Single-copy ISBN + its own label = same copy, dedupes to the label;
+  // ISBN of one copy beside another copy's label stays ambiguous.
+  expect(preferKnownScans(['9786021234563', 'E019'], 'book')).toEqual(['E019']);
+  expect(preferKnownScans(['9786021234563', 'E020'], 'book')).toEqual(['9786021234563', 'E020']);
+  // Known retail-shaped label beside another known copy stays ambiguous:
+  // rank filtering never discards a known code (Sol PR#76 R4).
+  expect(selectScanValues([{ format: 'code_128', value: 'E019' }, { format: 'ean_8', value: '96385074' }], 'book')).toEqual(['E019', '96385074']);
+  expect(selectScanValues([{ format: 'ean_13', value: '9786021234563' }, { format: 'code_128', value: 'E019' }], 'book')).toEqual(['E019']);
+  expect(selectScanValues([{ format: 'ean_8', value: '96385074' }, { format: 'code_128', value: 'E999' }], 'book')).toEqual(['96385074']);
+}));
+
+test('ISBN alias never overwrites an issued numeric label identity', () => {
+  const snapshot = { records: [
+    { id: 'a', kind: 'book', title: 'A', copies: 1, isbn: '9786021234563', copyCodes: ['E019'] },
+    { id: 'b', kind: 'book', title: 'B', copies: 1, copyCodes: ['9786021234563'] },
+  ], members: [], loans: [] };
+  const html = circulationView({ snapshot, mode: 'kembali', csrf: 'x' });
+  const block = html.match(/const knownCopyScans = new Set\([\s\S]*?const checksumOk/);
+  const { selectScanValues } = new Function(`${block[0].replace(/const checksumOk$/, '')}; return { selectScanValues };`)();
+  expect(selectScanValues([{ format: 'code_128', value: 'E019' }, { format: 'code_128', value: '9786021234563' }], 'book'))
+    .toEqual(['E019', '9786021234563']);
+  expect(selectScanValues([{ format: 'code_128', value: '9786021234563' }, { format: 'code_128', value: '978-602-123456-3' }], 'book'))
+    .toEqual(['9786021234563', '978-602-123456-3']);
+  expect(selectScanValues([{ format: 'code_128', value: 'E019' }, { format: 'code_128', value: '978-602-123456-3' }], 'book'))
+    .toEqual(['E019']);
+});
 
 test('conflicting item metadata aliases and multiple barcode columns reject the same batch', () => withStaffImport(async ({ store, upload }) => {
   const before = await store.listRecords();

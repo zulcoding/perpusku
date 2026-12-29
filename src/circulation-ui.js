@@ -1,5 +1,6 @@
 import { copyCode, labelCode, copiesOf, copyStatusOf, isActive, LOAN_DAYS } from './circulation.js';
 import { ITEM_CODE_PATTERN } from './item-import.js';
+import { isDemoRecord } from './demo-record.js';
 import { dateLabel, esc, icon, numberLabel } from './ui.js';
 
 export function circulationView({ snapshot, mode, member, preview, token, csrf, error, result, overdueOnly }) {
@@ -31,6 +32,27 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   const stepBar = `<ol class="desk-steps" aria-label="Tahap transaksi">${steps.map((label, i) =>
     `<li${i + 1 === stepNow ? ' aria-current="step"' : ''} class="${i + 1 < stepNow ? 'done' : i + 1 === stepNow ? 'now' : ''}"><span>${i + 1}</span>${label}</li>`).join('')}</ol>`;
   const memberStrip = person && !preview ? `<div class="desk-member"><span class="avatar">${icon('users')}</span><span><strong>${esc(person.name)}</strong><small class="mono">${esc(person.code)} · ${active.filter(l => l.memberId === person.id).length} pinjaman aktif</small></span>${checkout ? '<a class="btn ghost" href="/sirkulasi?mode=pinjam">Ganti Anggota</a>' : ''}</div>` : '';
+  // Known scan values for camera competition (Dot #75 follow-up): a code
+  // this library actually issued must outrank a foreign barcode in the
+  // same frame. Staff-only page; values are already visible in Katalog.
+  const jsonForScript = value => JSON.stringify(value).replace(/</g, '\\u003c');
+  // Eligibility mirrors resolveCopy: only values the desk can actually
+  // resolve compete as known. A multi-copy/ambiguous ISBN identifies a
+  // title, not a copy, so it must never block its own copy label.
+  const eligible = records.filter(r => r.kind === 'book' && (!checkout || !isDemoRecord(r)));
+  const knownCopyScans = jsonForScript([...new Set(eligible.flatMap(r => (r.copyCodes ?? []).map(c => String(c).toUpperCase())))]);
+  const isbnCounts = new Map();
+  for (const r of eligible) if (r.isbn) { const k = String(r.isbn).replace(/[\s-]/g, '').toUpperCase(); isbnCounts.set(k, [...(isbnCounts.get(k) ?? []), r]); }
+  const knownIsbnScans = jsonForScript([...isbnCounts].filter(([, rs]) => rs.length === 1 && copiesOf(rs[0]) === 1).map(([k]) => k));
+  const knownRecordCopies = jsonForScript(Object.fromEntries(eligible.map(r => [r.id, copiesOf(r)])));
+  const knownMemberScans = jsonForScript(members.map(m => String(m.code).toUpperCase()));
+  // Resolved-copy identity per known value, so a single-copy book's ISBN
+  // and its own label in one frame dedupe instead of blocking each other.
+  const labelIdentities = {}, isbnIdentities = {};
+  for (const r of eligible) (r.copyCodes ?? []).forEach((c, i) => { labelIdentities[String(c).toUpperCase()] = `${r.id}:${i + 1}`; });
+  for (const [k, rs] of isbnCounts) if (rs.length === 1 && copiesOf(rs[0]) === 1) isbnIdentities[k] = `${rs[0].id}:1`;
+  const knownLabelIdentities = jsonForScript(labelIdentities);
+  const knownIsbnIdentities = jsonForScript(isbnIdentities);
   return `
     <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan kamera, pemindai USB, atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>
     ${error ? `<div class="notice danger" role="alert">${esc(error)}</div>` : ''}
@@ -87,6 +109,60 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
           : /^[A-Za-z0-9_-]+:[1-9][0-9]*$/.test(value)
             || /^(?:[0-9]{9}[0-9Xx]|[0-9]{13})$/.test(value.replace(/[\\s-]/g, ''))
             || (${records.some(record => record.copyCodes?.length)} && ${ITEM_CODE_PATTERN}.test(value));
+        const knownCopyScans = new Set(${knownCopyScans});
+        const knownIsbnScans = new Set(${knownIsbnScans});
+        const knownRecordCopies = ${knownRecordCopies};
+        const knownMemberScans = new Set(${knownMemberScans});
+        const knownLabelIdentities = ${knownLabelIdentities};
+        const knownIsbnIdentities = ${knownIsbnIdentities};
+        const knownScan = (value, field) => {
+          if (field === 'member') return knownMemberScans.has(value.toUpperCase());
+          if (knownCopyScans.has(value.toUpperCase())) return true;
+          // ISBN lookup is separator-insensitive but ISBN-shaped only, so
+          // a foreign label like E-019 never folds onto issued E019.
+          const isbn = value.replace(/[\\s-]/g, '').toUpperCase();
+          if (/^(?:[0-9]{9}[0-9X]|[0-9]{13})$/.test(isbn) && knownIsbnScans.has(isbn)) return true;
+          const sep = value.lastIndexOf(':');
+          if (sep <= 0) return false;
+          const copies = knownRecordCopies[value.slice(0, sep)];
+          const ordinal = value.slice(sep + 1);
+          return Number.isInteger(copies) && /^[1-9][0-9]*$/.test(ordinal) && Number(ordinal) <= copies;
+        };
+        // A known library/member code wins the frame: foreign barcodes
+        // beside it never block or outrank it. Unknown-only frames keep
+        // the old behavior (submit; server answers not-found).
+        const scanIdentity = (value, field) => {
+          if (field === 'member') return value.toUpperCase();
+          if (knownLabelIdentities[value.toUpperCase()]) return knownLabelIdentities[value.toUpperCase()];
+          const isbn = value.replace(/[\\s-]/g, '').toUpperCase();
+          if (/^(?:[0-9]{9}[0-9X]|[0-9]{13})$/.test(isbn) && knownIsbnIdentities[isbn]) return knownIsbnIdentities[isbn];
+          return value;
+        };
+        const preferKnownScans = (values, field) => {
+          const known = values.filter(value => knownScan(value, field));
+          if (!known.length) return values;
+          const byIdentity = new Map();
+          for (const value of known) {
+            const id = scanIdentity(value, field);
+            const prior = byIdentity.get(id);
+            // Prefer the copy label over the ISBN for the same copy.
+            if (!prior || (/^[0-9]{13}$/.test(prior.replace(/[\\s-]/g, '')) && !/^[0-9]{13}$/.test(value.replace(/[\\s-]/g, '')))) byIdentity.set(id, value);
+          }
+          return [...byIdentity.values()];
+        };
+        // Frame selection: known codes compete only with each other
+        // (identity-deduped); retail rank filtering applies only to
+        // unknown-only frames, so a known retail-shaped label is never
+        // silently dropped beside another known copy (Sol PR#76 R4).
+        const selectScanValues = (codes, field) => {
+          const known = codes.filter(code => knownScan(code.value, field));
+          if (known.length) return preferKnownScans(known.map(code => code.value), field);
+          const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
+            : code.format === 'ean_13' && /^97[89]/.test(code.value) ? 1 : 2;
+          const ranked = [...codes].sort((a, b) => rank(a) - rank(b));
+          const usable = ranked.some(code => rank(code) < 2) ? ranked.filter(code => rank(code) < 2) : ranked;
+          return usable.map(code => code.value);
+        };
         const checksumOk = (format, value) => {
           if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\\d+$/.test(value)) return true;
           const digits = [...value].map(Number), check = digits.pop();
@@ -133,27 +209,21 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
                 // Stop/close during detect wins: never submit after close.
                 if (done || gen !== generation) return;
                 const limit = scan.maxLength > 0 ? scan.maxLength : 96;
-                // Prefer library codes (QR/Code128/39) and ISBNs over retail
-                // barcodes that happen to be in frame at the same time.
-                const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
-                  : code.format === 'ean_13' && /^97[89]/.test(code.rawValue.trim()) ? 1 : 2;
-                const candidates = found
+                const shaped = found
                   .filter(code => { const v = code.rawValue?.trim(); return v && scanValueOk(v, limit) && scanShapeOk(v, scan.name) && checksumOk(code.format, v); })
-                  .sort((a, b) => rank(a) - rank(b));
-                // Retail barcodes never compete with a library code/ISBN.
-                const usable = candidates.some(code => rank(code) < 2) ? candidates.filter(code => rank(code) < 2) : candidates;
-                const distinct = [...new Set(usable.map(code => code.rawValue.trim()))];
+                  .map(code => ({ format: code.format, value: code.rawValue.trim() }));
+                const distinct = [...new Set(selectScanValues(shaped, scan.name))];
                 if (distinct.length > 1) {
                   status.textContent = 'Beberapa kode terdeteksi sekaligus. Arahkan kamera ke satu kode saja.';
                   return;
                 }
-                const hit = usable[0];
+                const hit = distinct[0];
                 if (!hit) {
                   if (found.some(code => { const v = code.rawValue?.trim(); return v && !scanValueOk(v, limit); })) status.textContent = 'Kode terdeteksi tidak valid atau terlalu panjang, tidak dipakai. Pakai pemindai USB atau ketik kode.';
                   return;
                 }
                 done = true;
-                scan.value = hit.rawValue.trim();
+                scan.value = hit;
                 stopCamera();
                 scan.form.requestSubmit();
               } catch { /* frame belum terbaca, lanjut */ } finally { detecting = false; }
