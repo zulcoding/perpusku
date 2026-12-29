@@ -21,8 +21,9 @@ const sameCodes = (a, b) => Array.isArray(a) && a.length === b.length
 
 // Reserve the generated record:number syntax and ISBN-shaped scans so
 // staff never get a different physical copy when scanning an old label.
+export const ITEM_CODE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_./-]{0,63}$/;
 export function validItemCode(value) {
-  return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_./-]{0,63}$/.test(value)
+  return typeof value === 'string' && ITEM_CODE_PATTERN.test(value)
     && !/^(?:\d{9}[\dX]|\d{13})$/i.test(value.replace(/-/g, ''));
 }
 export function checkItemCodes(records) {

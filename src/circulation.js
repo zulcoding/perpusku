@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDemoRecord } from './demo-record.js';
+import { ITEM_CODE_PATTERN } from './item-import.js';
 
 export const LOAN_DAYS = 14;
 const DAY_MS = 86400000;
@@ -56,7 +57,7 @@ export class CirculationError extends Error {
 }
 
 export function importedCopyNumber(record, code) {
-  if (!record.copyCodes) return 0;
+  if (!record.copyCodes || !ITEM_CODE_PATTERN.test(code)) return 0;
   const match = code.toUpperCase();
   return record.copyCodes.findIndex(item => item.toUpperCase() === match) + 1;
 }
