@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDemoRecord } from '../demo-record.js';
 import { publicIdFor } from '../catalog-ui.js';
-import { copyStatusOf } from '../circulation.js';
+import { copyStatusOf, importedCopyNumber } from '../circulation.js';
 
 // MCP slice 6 circulation write helpers. Safety shape (design v2.3 §5):
 // circulation:write is opt-in per token; every write requires an
@@ -69,6 +69,16 @@ export function resolveCopy(snapshot, cfg, { copyCode, recordId, copyNumber }, {
     } else rawId = copyCode;
   }
   const catalog = snapshot.records.filter(record => !isDemoRecord(record) && record.kind === 'book');
+  if (hasCopyCode && !copyCode.includes(':')) {
+    for (const book of catalog) {
+      const number = importedCopyNumber(book, copyCode);
+      if (!number) continue;
+      if ((copy !== null && number !== copy) || catalog.some(r => r.id === rawId)) return { conflict: true };
+      rawId = book.id;
+      copy = number;
+      break;
+    }
+  }
   const record = catalog.find(r => (rawId && r.id === rawId)
     || (typeof recordId === 'string' && publicIdFor(cfg.appSecret || '', r.id) === recordId));
   if (!record) return null;

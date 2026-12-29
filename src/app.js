@@ -1,10 +1,14 @@
+import { bodyLimit } from 'hono/body-limit';
+import { groupItems, hasItemCodes } from './item-import.js';
+import { importPanel, importReport, templateCsv } from './import-ui.js';
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { circulationRevision, hashPw, verifyPw, makeStore, PROFILES, validateBackup } from './store.js';
+import { circulationRevision, hashPw, verifyPw, makeStore, PROFILES, recordEditVersion } from './store.js';
 import { parseImport, normalizeBook, SAMPLE_BOOKS, IMPORT_LIMIT_BYTES, IMPORT_CHUNK_SIZE } from './book-import.js';
 import { COPY_STATUSES, copiesOf, isActive, LOAN_DAYS } from './circulation.js';
 import { INSTALL_DEMO, isDemoRecord } from './demo-record.js';
+import { registerBackupRoutes } from './backup-routes.js';
 import { registerCirculationRoutes } from './circulation-routes.js';
 import { addBookPanel, bookDetail, bookEditView, catalogSnapshot, catalogView, publicCatalog, publicIdFor, publicItems } from './catalog-ui.js';
 import { ddcClassOf } from './ddc-ui.js';
@@ -27,8 +31,8 @@ const PROFILE_DESC = {
   small: 'Untuk perpustakaan desa, kelurahan, dan komunitas. Anggota: warga, anak, remaja, PKK.'
 };
 const PROFILE_TAGS = {
-  pemda: ['Koleksi umum', 'Laporan dinas', 'Denda & kartu anggota'],
-  school: ['Buku pelajaran', 'Peminjaman per kelas', 'Tanpa denda siswa'],
+  pemda: ['Koleksi umum', 'Rekap sirkulasi', 'Kartu anggota'],
+  school: ['Buku pelajaran', 'Kartu siswa', 'Label eksemplar'],
   small: ['Koleksi ringan', 'Dongeng & keterampilan', 'Mudah dirawat']
 };
 
@@ -67,11 +71,12 @@ function trustedPost(c, publicOrigin) {
   // would need a successful CORS preflight, which this app does not grant.
   return site === 'same-origin' || c.req.header('x-pustakaku-client') === '1';
 }
-const sessionCookie = c => ({ path: '/', httpOnly: true, sameSite: 'Lax', secure: new URL(c.req.url).protocol === 'https:' });
 
 export function createApp(store = makeStore(), env = process.env) {
   const app = new Hono();
   const publicOrigin = env.PUBLIC_ORIGIN;
+  const production = env.NODE_ENV === 'production';
+  const sessionCookie = c => ({ path: '/', httpOnly: true, sameSite: 'Lax', secure: new URL(publicOrigin || c.req.url).protocol === 'https:' });
   if (publicOrigin !== undefined && (!/^https?:\/\//.test(publicOrigin) || new URL(publicOrigin).origin !== publicOrigin)) {
     throw new Error('PUBLIC_ORIGIN must be an exact HTTP(S) origin without a trailing slash');
   }
@@ -79,21 +84,42 @@ export function createApp(store = makeStore(), env = process.env) {
   // Register before all routes, including login/install and circulation.
   // SameSite=Lax cookies still accompany same-site, cross-origin form posts.
   app.use('*', async (c, next) => {
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'same-origin');
+    c.header('X-Frame-Options', 'SAMEORIGIN');
+    c.header('Cache-Control', 'no-store');
     if (c.req.method === 'POST' && !trustedPost(c, publicOrigin)) {
       return c.text('Forbidden', 403, { 'Cache-Control': 'no-store' });
     }
     await next();
   });
+  if (production) {
+    const limit = maxSize => bodyLimit({ maxSize, onError: c => c.text('Berkas atau formulir terlalu besar.', 413) });
+    const normal = limit(2 * 1024 * 1024);
+    const upload = limit(IMPORT_LIMIT_BYTES + 65536);
+    app.use('*', (c, next) => {
+      // Recovery routes have a separate streaming limit after the staff guard.
+      if (c.req.method !== 'POST' || c.req.path.startsWith('/cadangan/') || c.req.path === '/api/restore') return next();
+      return (c.req.path === '/api/books/import' ? upload : normal)(c, next);
+    });
+  }
   const sign = (secret, v) => createHmac('sha256', secret).update(v).digest('hex');
   const matchesSignature = (sig, expect) => typeof sig === 'string' && /^[a-f0-9]{64}$/.test(sig) && timingSafeEqual(Buffer.from(sig), Buffer.from(expect));
-  // Retain legacy sessions on upgrade until the first epoch rotation.
-  const signSession = (cfg, user) => sign(cfg.appSecret, cfg.sessionEpoch === undefined ? user : JSON.stringify(['staff-session', cfg.sessionEpoch, user]));
+  // A hosted session lasts at most one working day, including when a
+  // browser restores tabs after a restart. Local demos keep legacy cookies.
+  const sessionSeconds = 12 * 60 * 60;
+  const signSession = (cfg, user, expiry) => {
+    if (production) return sign(cfg.appSecret, JSON.stringify(['staff-v2', cfg.sessionEpoch, user, expiry]));
+    return sign(cfg.appSecret, cfg.sessionEpoch === undefined ? user : JSON.stringify(['staff-session', cfg.sessionEpoch, user]));
+  };
   function userForConfig(c, cfg) {
     if (!cfg.installed) return null;
-    const [enc, sig, extra] = (getCookie(c, 'session') || '').split('.');
-    if (!enc || extra !== undefined || !/^[A-Za-z0-9_-]+$/.test(enc)) return null;
+    const parts = (getCookie(c, 'session') || '').split('.');
+    const [enc, sig, expiry] = parts;
+    if (parts.length !== (production ? 3 : 2) || !/^[A-Za-z0-9_-]+$/.test(enc)) return null;
+    if (production && !(Number(expiry) > Date.now())) return null;
     const user = Buffer.from(enc, 'base64url').toString();
-    return matchesSignature(sig, signSession(cfg, user)) ? user : null;
+    return matchesSignature(sig, signSession(cfg, user, expiry)) ? user : null;
   }
   async function sessionUser(c) { return userForConfig(c, await store.getConfig()); }
   async function sessionSnapshot(c) {
@@ -107,7 +133,16 @@ export function createApp(store = makeStore(), env = process.env) {
     return g;
   }
   registerCirculationRoutes(app, { store, guard, layout, sign, matchesSignature });
-  app.get('/health', async c => { const cfg = await store.getConfig(); return c.json({ ok: true, installed: !!cfg.installed, runtime: typeof Bun !== 'undefined' ? 'bun' : 'node' }); });
+  app.get('/health', async c => {
+    const installed = production && store.installationStatus ? await store.installationStatus() : !!(await store.getConfig()).installed;
+    if (production && !installed && !env.BOOTSTRAP_SECRET) return c.json({ ok: false }, 503);
+    return c.json({ ok: true, installed, runtime: typeof Bun !== 'undefined' ? 'bun' : 'node' });
+  });
+  app.use('/install', async (c, next) => {
+    if (production && !env.BOOTSTRAP_SECRET && !(await store.getConfig()).installed)
+      return c.text('Instalasi dinonaktifkan. Periksa database dan konfigurasi layanan.', 503);
+    return next();
+  });
   app.get('/install', async c => {
     const cfg = await store.getConfig();
     if (cfg.installed) return c.html(shell('Sudah terpasang', `<div class="install-page"><div class="card" style="max-width:520px;text-align:center"><span class="logo-mark" style="margin:auto">${icon('library')}</span><h1>Sudah terpasang</h1><p class="text2">Installer terkunci untuk melindungi data perpustakaan.</p><a class="btn primary" href="/login">Masuk ke PustakaKu ${icon('arrow')}</a></div></div>`, cfg.theme), 403);
@@ -117,12 +152,12 @@ export function createApp(store = makeStore(), env = process.env) {
       <section class="install-main"><div class="install-title"><div><p class="eyebrow">Instalasi Pertama</p><h2 id="installTitle">Data Perpustakaan</h2></div>${themeButton}</div>
       <div class="steps"><span class="step-wrap"><b class="step-dot on" id="dot1">1</b><span>Perpustakaan</span></span><i class="step-line" id="line1"></i><span class="step-wrap"><b class="step-dot" id="dot2">2</b><span>Jenis Perpustakaan</span></span><i class="step-line" id="line2"></i><span class="step-wrap"><b class="step-dot" id="dot3">3</b><span>Akun Admin</span></span></div>
       <form method="post" action="/install" id="installForm">
-        <section data-step="1"><div class="field"><label>Nama Perpustakaan <span class="required">*</span></label><input name="libraryName" required maxlength="160" value="Perpustakaan Umum Daerah Kota Bandung"><p class="hint">Nama ini akan tampil di kop laporan dan layar utama.</p></div><div class="form-grid"><div class="field"><label>Alamat</label><input name="address" maxlength="240" value="Jl. Kawaluyaan No. 12, Bandung"></div><div class="field"><label>Jam Operasional</label><input name="hours" maxlength="120" value="Senin–Jumat 08.00–16.00"></div><div class="field"><label>Nomor Telepon</label><input name="phone" maxlength="60" value="(022) 750-1234"></div><div class="field"><label>Email Perpustakaan</label><input name="email" type="email" maxlength="160" value="perpusda@bandungkota.go.id"></div></div></section>
+        <section data-step="1"><div class="field"><label>Nama Perpustakaan <span class="required">*</span></label><input name="libraryName" required maxlength="160" placeholder="Perpustakaan Umum Daerah Kota Bandung"><p class="hint">Nama ini akan tampil di kop laporan dan layar utama.</p></div><div class="form-grid"><div class="field"><label>Alamat</label><input name="address" maxlength="240" placeholder="Jl. Kawaluyaan No. 12, Bandung"></div><div class="field"><label>Jam Operasional</label><input name="hours" maxlength="120" placeholder="Senin–Jumat 08.00–16.00"></div><div class="field"><label>Nomor Telepon</label><input name="phone" maxlength="60" placeholder="(022) 750-1234"></div><div class="field"><label>Email Perpustakaan</label><input name="email" type="email" maxlength="160" placeholder="perpusda@example.org"></div></div></section>
         <section data-step="2" hidden><p class="text2" style="font-size:12px;line-height:1.6;margin-top:0">Pilih jenis perpustakaan. Jenis ini terkunci setelah pemasangan. Admin hanya dapat mengubahnya lewat Reset Jenis Perpustakaan di Pengaturan dengan kata sandi dan konfirmasi.</p>${profileCards('pemda')}</section>
-        <section data-step="3" hidden><p class="text2" style="font-size:12px;margin-top:0">Buat akun admin untuk masuk dan mengelola data. Simpan kata sandi dengan aman.</p><div class="form-grid"><div class="field"><label>Nama Lengkap Admin <span class="required">*</span></label><input name="adminName" required maxlength="120" value="Ratna Dewi"></div><div class="field"><label>Jabatan</label><input name="adminRole" maxlength="120" value="Kepala Perpustakaan"></div></div><div class="field"><label>Email Admin</label><input name="adminEmail" type="email" maxlength="160" value="ratna.dewi@bandungkota.go.id"></div><div class="form-grid"><div class="field"><label>Nama Pengguna <span class="required">*</span></label><input name="username" required maxlength="128" value="admin" autocomplete="username"></div><div class="field"><label>Kata Sandi <span class="required">*</span></label><input name="password" type="password" required minlength="8" autocomplete="new-password"></div><div class="field"><label>Ulangi Kata Sandi <span class="required">*</span></label><input name="password2" type="password" required minlength="8" autocomplete="new-password"></div>${env.BOOTSTRAP_SECRET ? '<div class="field"><label>Kode Bootstrap <span class="required">*</span></label><input name="bootstrap" type="password" required autocomplete="off"><p class="hint">Kode sekali pakai dari administrator hosting.</p></div>' : ''}</div><div class="security-note">${icon('check')}<span>Installer tetap memerlukan akun, kata sandi${env.BOOTSTRAP_SECRET ? ', dan kode bootstrap' : ''}. Data contoh tidak pernah melewati penguncian instalasi.</span></div></section>
-        <div class="install-actions"><button type="button" class="ghost" id="back" onclick="pkStep(-1)" style="visibility:hidden">← Kembali</button><button type="button" class="primary" id="next" onclick="pkStep(1)">Lanjut ${icon('arrow')}</button></div><button type="button" class="demo-fill" onclick="pkDemo()">Isi data contoh untuk mencoba →</button><p class="demo-note">Hanya mengisi formulir. Instalasi, bootstrap, dan penguncian tetap wajib.</p>
+        <section data-step="3" hidden><p class="text2" style="font-size:12px;margin-top:0">Buat akun admin untuk masuk dan mengelola data. Simpan kata sandi dengan aman.</p><div class="form-grid"><div class="field"><label>Nama Lengkap Admin <span class="required">*</span></label><input name="adminName" required maxlength="120" placeholder="Ratna Dewi"></div><div class="field"><label>Jabatan</label><input name="adminRole" maxlength="120" placeholder="Kepala Perpustakaan"></div></div><div class="field"><label>Email Admin</label><input name="adminEmail" type="email" maxlength="160" placeholder="ratna.dewi@example.org"></div><div class="form-grid"><div class="field"><label>Nama Pengguna <span class="required">*</span></label><input name="username" required maxlength="128" value="admin" autocomplete="username"></div><div class="field"><label>Kata Sandi <span class="required">*</span></label><input name="password" type="password" required minlength="8" autocomplete="new-password"></div><div class="field"><label>Ulangi Kata Sandi <span class="required">*</span></label><input name="password2" type="password" required minlength="8" autocomplete="new-password"></div>${env.BOOTSTRAP_SECRET ? '<div class="field"><label>Kode Bootstrap <span class="required">*</span></label><input name="bootstrap" type="password" required autocomplete="off"><p class="hint">Kode sekali pakai dari administrator hosting.</p></div>' : ''}</div><div class="security-note">${icon('check')}<span>Installer tetap memerlukan akun, kata sandi${env.BOOTSTRAP_SECRET ? ', dan kode bootstrap' : ''}. Data contoh tidak pernah melewati penguncian instalasi.</span></div></section>
+        <div class="install-actions"><button type="button" class="ghost" id="back" onclick="pkStep(-1)" style="visibility:hidden">← Kembali</button><button type="button" class="primary" id="next" onclick="pkStep(1)">Lanjut ${icon('arrow')}</button></div>${production ? '' : `<button type="button" class="demo-fill" onclick="pkDemo()">Isi data contoh untuk mencoba →</button><p class="demo-note">Hanya mengisi formulir. Instalasi, bootstrap, dan penguncian tetap wajib.</p>`}
       </form></section></div></div>
-      <script>let step=1;const titles=['','Data Perpustakaan','Pilih Jenis Perpustakaan','Buat Akun Admin'];function draw(){document.querySelectorAll('[data-step]').forEach(x=>x.hidden=+x.dataset.step!==step);document.getElementById('installTitle').textContent=titles[step];[1,2,3].forEach(n=>{const d=document.getElementById('dot'+n);d.className='step-dot '+(n===step?'on':n<step?'done':'');d.innerHTML=n<step?'✓':n});document.getElementById('line1').className='step-line'+(step>1?' on':'');document.getElementById('line2').className='step-line'+(step>2?' on':'');document.getElementById('back').style.visibility=step===1?'hidden':'visible';document.getElementById('next').innerHTML=step===3?'Selesai &amp; Buka Beranda':'Lanjut →'}function pkStep(dir){const form=document.getElementById('installForm');if(dir>0&&step===1&&!form.libraryName.reportValidity())return;if(dir>0&&step===3){if(!form.adminName.reportValidity()||!form.username.reportValidity()||!form.password.reportValidity()||!form.password2.reportValidity())return;if(form.password.value!==form.password2.value){form.password2.setCustomValidity('Kata sandi tidak sama');form.password2.reportValidity();form.password2.setCustomValidity('');return}form.submit();return}step=Math.max(1,Math.min(3,step+dir));draw()}function pkDemo(){const f=document.getElementById('installForm');f.libraryName.value='Perpustakaan Umum Daerah Kota Bandung';f.address.value='Jl. Kawaluyaan No. 12, Bandung';f.hours.value='Senin–Jumat 08.00–16.00';f.phone.value='(022) 750-1234';f.email.value='perpusda@bandungkota.go.id';f.adminName.value='Ratna Dewi';f.adminRole.value='Kepala Perpustakaan';f.adminEmail.value='ratna.dewi@bandungkota.go.id';f.username.value='admin';step=1;draw();f.libraryName.focus()}draw()</script>`));
+      <script>let step=1;const titles=['','Data Perpustakaan','Pilih Jenis Perpustakaan','Buat Akun Admin'];function draw(){document.querySelectorAll('[data-step]').forEach(x=>x.hidden=+x.dataset.step!==step);document.getElementById('installTitle').textContent=titles[step];[1,2,3].forEach(n=>{const d=document.getElementById('dot'+n);d.className='step-dot '+(n===step?'on':n<step?'done':'');d.innerHTML=n<step?'✓':n});document.getElementById('line1').className='step-line'+(step>1?' on':'');document.getElementById('line2').className='step-line'+(step>2?' on':'');document.getElementById('back').style.visibility=step===1?'hidden':'visible';document.getElementById('next').innerHTML=step===3?'Selesai &amp; Buka Beranda':'Lanjut →'}function pkStep(dir){const form=document.getElementById('installForm');if(dir>0){for(const el of form.querySelectorAll(':scope > section[data-step]:not([hidden]) input'))if(!el.reportValidity())return;}if(dir>0&&step===3){if(form.password.value!==form.password2.value){form.password2.setCustomValidity('Kata sandi tidak sama');form.password2.reportValidity();form.password2.setCustomValidity('');return}form.requestSubmit();return}step=Math.max(1,Math.min(3,step+dir));draw()}function pkDemo(){const f=document.getElementById('installForm');f.libraryName.value='Perpustakaan Umum Daerah Kota Bandung';f.address.value='Jl. Kawaluyaan No. 12, Bandung';f.hours.value='Senin–Jumat 08.00–16.00';f.phone.value='(022) 750-1234';f.email.value='perpusda@example.org';f.adminName.value='Ratna Dewi';f.adminRole.value='Kepala Perpustakaan';f.adminEmail.value='ratna.dewi@example.org';f.username.value='admin';step=1;draw();f.libraryName.focus()}draw()</script>`));
   });
   app.post('/install', async c => {
     const cfg = await store.getConfig(); if (cfg.installed) return c.text('installer locked', 403);
@@ -147,7 +182,10 @@ export function createApp(store = makeStore(), env = process.env) {
     const admin = await store.findAdmin(String(f.username || ''));
     if (!config.installed || !admin || !verifyPw(String(f.password || ''), admin.passwordHash)) return loginError(c, withConfigTheme(config));
     if ((await store.getConfigSnapshot()).gen !== gen) return c.text('Pengaturan sesi berubah. Coba masuk lagi.', 409);
-    setCookie(c, 'session', `${Buffer.from(admin.username).toString('base64url')}.${signSession(config, admin.username)}`, sessionCookie(c));
+    const expiry = String(Date.now() + sessionSeconds * 1000);
+    const value = [Buffer.from(admin.username).toString('base64url'), signSession(config, admin.username, expiry)];
+    if (production) value.push(expiry);
+    setCookie(c, 'session', value.join('.'), { ...sessionCookie(c), ...(production && { maxAge: sessionSeconds }) });
     return c.redirect('/');
   });
   app.get('/logout', c => c.text('Gunakan POST untuk keluar.', 405, { Allow: 'POST' }));
@@ -167,15 +205,18 @@ export function createApp(store = makeStore(), env = process.env) {
     }
     return c.text('Pengaturan sesi berubah. Coba keluar lagi.', 409);
   });
+  // SQL can project the current catalog without downloading circulation
+  // history. The in-memory demo already holds a complete snapshot.
+  const readCatalog = view => store.catalogRead?.(view) ?? store.circulationSnapshot();
   app.get('/', async c => {
     c.header('Cache-Control', 'no-store');
     const raw = await store.getConfig();
     if (!raw.installed) return c.redirect('/install');
     const user = userForConfig(c, raw);
     const cfg = withConfigTheme(raw);
-    const snapshot = await store.circulationSnapshot();
+    const snapshot = await (user ? store.circulationSnapshot() : readCatalog('landing'));
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect('/');
-    if (!user) return c.html(landingPage(cfg, PROFILE_LABEL[cfg.profile], catalogSnapshot(snapshot), snapshot.members.length));
+    if (!user) return c.html(landingPage(cfg, PROFILE_LABEL[cfg.profile], catalogSnapshot(snapshot), snapshot.memberCount ?? snapshot.members.length));
     const greeting = String(cfg.adminName || user).trim().split(/\s+/)[0];
     return c.html(layout(cfg, user, '/', 'Ringkasan', 'Aktivitas perpustakaan hari ini', dashboardView(snapshot, greeting)));
   });
@@ -185,14 +226,13 @@ export function createApp(store = makeStore(), env = process.env) {
     if (!raw.installed) return c.redirect('/install');
     const user = userForConfig(c, raw);
     const cfg = withConfigTheme(raw);
-    const snapshot = await store.circulationSnapshot();
+    const snapshot = await readCatalog('catalog');
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect(`/katalog${new URL(c.req.url).search}`);
     const catalog = catalogView(catalogSnapshot(snapshot), c.req.query(), !!user, cfg.appSecret);
     if (!user) return c.html(publicCatalog(cfg, catalog));
     const importedParam = c.req.query('imported'); const imported = Number(importedParam); const skipped = Number(c.req.query('skipped')); const errors = Number(c.req.query('errors'));
     const notice = importedParam !== undefined && Number.isFinite(imported) ? `<div class="notice"><strong>Impor selesai.</strong><div class="report-grid"><div class="report-num"><strong>${imported}</strong><small>Disisipkan</small></div><div class="report-num"><strong>${skipped || 0}</strong><small>Dilewati</small></div><div class="report-num"><strong>${errors || 0}</strong><small>Error validasi</small></div></div>${errors || skipped ? '<span>Baris duplikat atau tidak valid tidak disimpan.</span>' : '<span>Semua baris berhasil disimpan.</span>'}</div>` : '';
-    const importPanel = `<details class="card" style="margin-bottom:18px"${c.req.query('import') === '1' ? ' open' : ''}><summary style="cursor:pointer;font-weight:800">Impor Buku CSV / JSON</summary><div class="grid2" style="margin-top:18px"><form class="upload-zone" method="post" action="/api/books/import?redirect=1" enctype="multipart/form-data"><h3>Unggah berkas</h3><p class="text2" style="font-size:12px;line-height:1.6">CSV: <span class="mono">judul,pengarang,penerbit,tahun,isbn,klasifikasi,eksemplar</span>. JSON dapat berupa array atau objek <span class="mono">books</span>. Maks. 2 MB / 5.000 baris.</p><div class="field"><input type="file" name="file" accept=".csv,.json,text/csv,application/json" required></div><button class="primary">${icon('download')} Unggah &amp; Impor</button></form><form class="upload-zone" method="post" action="/api/books/seed?redirect=1"><h3>Data contoh Indonesia</h3><p class="text2" style="font-size:12px;line-height:1.6">Tambahkan 20 judul realistis Indonesia untuk mencoba katalog. Duplikat ISBN atau judul/pengarang otomatis dilewati.</p><button class="ghost">+ Tambahkan 20 Buku Contoh</button></form></div></details>`;
-    return c.html(layout(cfg, user, '/katalog', 'Koleksi', 'Kelola katalog dan lihat kode eksemplar untuk sirkulasi.', `${notice}<div class="action-row" style="margin-bottom:14px"><a class="btn ghost" href="/cetak/label">Cetak Label Eksemplar</a></div>${addBookPanel}${importPanel}${catalog}`));
+    return c.html(layout(cfg, user, '/katalog', 'Koleksi', 'Kelola katalog dan lihat kode eksemplar untuk sirkulasi.', `${notice}<div class="action-row" style="margin-bottom:14px"><a class="btn ghost" href="/cetak/label">Cetak Label Eksemplar</a></div>${addBookPanel}${importPanel(c.req.query('import') === '1', production)}${catalog}`));
   });
   app.get('/katalog/:id', async c => {
     c.header('Cache-Control', 'no-store');
@@ -200,7 +240,7 @@ export function createApp(store = makeStore(), env = process.env) {
     if (!raw.installed) return c.redirect('/install');
     const user = userForConfig(c, raw);
     const cfg = withConfigTheme(raw);
-    const snapshot = await store.circulationSnapshot();
+    const snapshot = await readCatalog('catalog');
     if (snapshot.revision !== circulationRevision(cfg)) return c.redirect(`/katalog/${encodeURIComponent(c.req.param('id'))}`);
     const items = catalogSnapshot(snapshot);
     const item = items.find(({ record }) => publicIdFor(cfg.appSecret, record.id) === c.req.param('id'));
@@ -213,45 +253,50 @@ export function createApp(store = makeStore(), env = process.env) {
   const editTarget = async c => {
     const g = await guard(c); if (g.redirect) return g;
     const snapshot = await store.circulationSnapshot();
+    if (snapshot.revision !== circulationRevision(g.cfg)) return { redirect: c.text(STALE_CONFIG, 409) };
     const record = snapshot.records.find(r => publicIdFor(g.cfg.appSecret, r.id) === c.req.param('id'));
     // Demo placeholder is never editable: renaming a legacy demo book
     // would turn it into a public lendable record (Mia #72 P3).
-    if (!record || isDemoRecord(record)) return { ...g, snapshot, record: null };
-    return { ...g, snapshot, record, active: snapshot.loans.filter(l => l.recordId === record.id && isActive(l)) };
+    if (!record || isDemoRecord(record)) return { redirect: c.text('Koleksi tidak ditemukan', 404) };
+    return { ...g, record, version: recordEditVersion(record, snapshot.revision),
+      active: snapshot.loans.filter(l => l.recordId === record.id && isActive(l)) };
+  };
+  const renderEdit = (c, t, status = 200, message = '') => {
+    if (t.redirect) return t.redirect;
+    const notice = message ? `<div class="notice danger" role="alert">${esc(message)}</div>` : '';
+    return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title,
+      notice + bookEditView(t.record, t.active, t.version)), status);
   };
   app.get('/katalog/:id/edit', async c => {
     c.header('Cache-Control', 'no-store');
-    const t = await editTarget(c); if (t.redirect) return t.redirect;
-    if (!t.record) return c.text('Koleksi tidak ditemukan', 404);
-    return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title, bookEditView(t.record, t.active)));
+    return renderEdit(c, await editTarget(c));
   });
   app.post('/katalog/:id/edit', async c => {
     c.header('Cache-Control', 'no-store');
     const t = await editTarget(c); if (t.redirect) return t.redirect;
-    if (!t.record) return c.text('Koleksi tidak ditemukan', 404);
     const form = await c.req.parseBody().catch(() => ({}));
+    if (typeof form.recordVersion !== 'string' || !form.recordVersion) {
+      return renderEdit(c, t, 409, 'Formulir sudah kedaluwarsa. Periksa kembali data buku sebelum menyimpan.');
+    }
     const normalized = normalizeBook(form, 1);
-    if (normalized.error) return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title,
-      `<div class="notice danger" role="alert">${esc(normalized.error.reason)}</div>${bookEditView(t.record, t.active)}`), 400);
+    if (normalized.error) return renderEdit(c, t, 400, normalized.error.reason);
     const { _row, kind: _kind, ...fields } = normalized.record;
-    const shelf = typeof form.shelf === 'string' ? form.shelf.trim().slice(0, 64) : '';
-    const activeCopies = new Set(t.active.map(l => l.copyNumber));
-    const highestActive = Math.max(0, ...activeCopies);
-    if (fields.copies < highestActive) return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title,
-      `<div class="notice danger" role="alert">Jumlah eksemplar tidak boleh kurang dari eksemplar ${highestActive} yang sedang dipinjam.</div>${bookEditView(t.record, t.active)}`), 400);
+    const highestActive = t.active.reduce((max, loan) => Math.max(max, loan.copyNumber), 0);
+    if (fields.copies < highestActive) return renderEdit(c, t, 400,
+      `Jumlah eksemplar tidak boleh kurang dari eksemplar ${highestActive} yang sedang dipinjam.`);
     const copyStatus = {};
     for (let n = 1; n <= fields.copies; n++) {
-      if (activeCopies.has(n)) continue;
+      // A checkout may have happened after the form was opened. Let the
+      // store reject a conflicting status instead of silently discarding it.
       const value = form[`status_${n}`];
       if (COPY_STATUSES.includes(value)) copyStatus[n] = value;
     }
     try {
-      const updated = await store.updateRecord(t.record.id, { ...fields, shelf, copyStatus }, t.fence);
+      const updated = await store.updateRecord(t.record.id, { ...fields, copyStatus }, t.fence, form.recordVersion);
       if (!updated) return c.text('Koleksi tidak ditemukan', 404);
     } catch (e) {
       if (e.code === 'STALE') return c.text(STALE_CONFIG, 409);
-      if (e.status) return c.html(layout(t.cfg, t.user, '/katalog', 'Edit Buku', t.record.title,
-        `<div class="notice danger" role="alert">${esc(e.message)}</div>${bookEditView(t.record, t.active)}`), e.status);
+      if (e.status) return renderEdit(c, e.status === 409 ? await editTarget(c) : t, e.status, e.message);
       throw e;
     }
     return c.redirect('/katalog?edited=1');
@@ -266,16 +311,16 @@ export function createApp(store = makeStore(), env = process.env) {
   app.get('/cetak/label', async c => {
     c.header('Cache-Control', 'no-store');
     const g = await guard(c); if (g.redirect) return g.redirect;
-    const snapshot = await store.circulationSnapshot();
-    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect('/cetak/label');
-    return c.html(layout(g.cfg, g.user, '/katalog', 'Cetak Label Eksemplar', 'Tempel label barcode pada tiap eksemplar; pindai saat sirkulasi.', copyLabelsView(g.cfg, snapshot.records)));
+    const snapshot = await readCatalog('labels');
+    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect(`/cetak/label${new URL(c.req.url).search}`);
+    return c.html(layout(g.cfg, g.user, '/katalog', 'Cetak Label Eksemplar', 'Tempel label barcode pada tiap eksemplar dan pindai saat sirkulasi.', copyLabelsView(g.cfg, snapshot.records, c.req.query())));
   });
   app.get('/cetak/kartu-anggota', async c => {
     c.header('Cache-Control', 'no-store');
     const g = await guard(c); if (g.redirect) return g.redirect;
-    const snapshot = await store.circulationSnapshot();
-    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect('/cetak/kartu-anggota');
-    return c.html(layout(g.cfg, g.user, '/anggota', 'Cetak Kartu Anggota', 'Kartu barcode anggota untuk dipindai di meja sirkulasi.', memberCardsView(g.cfg, snapshot.members)));
+    const snapshot = await readCatalog('cards');
+    if (snapshot.revision !== circulationRevision(g.cfg)) return c.redirect(`/cetak/kartu-anggota${new URL(c.req.url).search}`);
+    return c.html(layout(g.cfg, g.user, '/anggota', 'Cetak Kartu Anggota', 'Kartu barcode anggota untuk dipindai di meja sirkulasi.', memberCardsView(g.cfg, snapshot.members, c.req.query())));
   });
   app.get('/pengaturan', async c => {
     c.header('Cache-Control', 'no-store');
@@ -286,7 +331,13 @@ export function createApp(store = makeStore(), env = process.env) {
     <details style="margin-top:18px"><summary>Reset Jenis Perpustakaan</summary><p class="text2">Reset hanya mengubah jenis. Koleksi, anggota, riwayat pinjaman, akun admin, dan pengaturan lainnya tetap tersimpan.</p>
     <form method="post" action="/pengaturan/reset-jenis"><div class="field"><label for="newProfile">Jenis baru</label><select id="newProfile" name="newProfile" required><option value="" selected disabled>Pilih jenis baru</option>${PROFILES.filter(p => p !== g.cfg.profile).map(p => `<option value="${p}">${PROFILE_LABEL[p]}</option>`).join('')}</select></div>
     <div class="field"><label for="resetPassword">Kata sandi admin saat ini</label><input id="resetPassword" name="password" type="password" autocomplete="current-password" required></div><div class="field"><label class="confirm-reset"><input type="checkbox" name="confirm" value="yes" required> Saya mengonfirmasi perubahan jenis perpustakaan.</label></div><button class="primary">Reset Jenis Perpustakaan</button></form></details></div></div>
-    <div>${themePicker(g.cfg)}${themeDraftsPanel(g.cfg)}${mcpTokensPanel(g.cfg)}<div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div></div></div>`));
+    <div><section class="card"><div class="section-head"><h3>Penyimpanan data</h3></div>
+      <p class="text2">${store.installationStatus ? 'Database MySQL / MariaDB tersambung.' : 'Demo lokal · Data tersimpan di berkas JSON di komputer ini.'}</p>
+      <a class="btn primary" href="/cadangan">${icon('download')} Cadangkan dan Pulihkan</a>
+      </section><div class="card" style="margin-top:18px"><div class="section-head"><h3>Aturan Peminjaman</h3></div><p class="text2">Masa pinjam ${LOAN_DAYS} hari. Denda dan pengingat otomatis belum tersedia.</p><div class="switch-row"><span><strong>Mode gelap</strong><small>Tampilan hitam–abu untuk ruangan redup</small></span><button type="button" class="ghost" onclick="pkTheme()">${icon('sun')} Ganti</button></div></div><div class="card" style="margin-top:18px"><div class="section-head"><h3>Akun Admin</h3></div><div class="member-cell"><span class="avatar">${esc(initials(g.cfg.adminName || g.user))}</span><span><strong>${esc(g.cfg.adminName || g.user)}</strong><small>${esc(g.cfg.adminRole || 'Admin Perpustakaan')}</small></span></div><div style="margin-top:18px"><a class="btn ghost" href="/api/backup">${icon('download')} Unduh backup lengkap</a></div></div>
+      <div style="margin-top:18px">${themePicker(g.cfg)}</div>
+      <details style="margin-top:18px"><summary class="btn ghost">Lanjutan · Tema dan integrasi AI</summary>${themeDraftsPanel(g.cfg)}${mcpTokensPanel(g.cfg)}</details>
+    </div></div>`));
   });
 
   // Slice 2 admin side-by-side preview: candidate built-in rendered against
@@ -442,7 +493,32 @@ export function createApp(store = makeStore(), env = process.env) {
     if (!admin || typeof f.password !== 'string' || !verifyPw(f.password, admin.passwordHash)) return c.text('Kata sandi admin salah.', 403);
     return saveConfig(c, { profile: f.newProfile }, g);
   });
-  async function importBooks(c, rows, { cfg, fence }) {
+  for (const name of ['judul', 'eksemplar']) {
+    app.get('/impor/' + name + '.csv', async c => {
+      const g = await guard(c); if (g.redirect) return g.redirect;
+      c.header('Content-Disposition', 'attachment; filename="perpusku-' + name + '.csv"');
+      return c.body(templateCsv(name === 'eksemplar'), 200, { 'Content-Type': 'text/csv; charset=utf-8' });
+    });
+  }
+  async function importBooks(c, rows, { cfg, fence, user }) {
+    const redirect = c.req.query('redirect') === '1';
+    const summary = (title, message, issues = [], status = 200) =>
+      c.html(layout(cfg, user, '/katalog', 'Impor Koleksi', title, importReport(title, message, issues)), status);
+    if (hasItemCodes(rows)) {
+      try {
+        const groups = groupItems(rows);
+        const { inserted, skipped } = await store.importItems(groups, fence);
+        const copies = rows.length - skipped;
+        if (redirect) return summary('Impor eksemplar selesai', `${inserted} judul baru dan ${copies} eksemplar disimpan. ${skipped} eksemplar sudah terdaftar.`);
+        return c.json({ total: rows.length, inserted, copies, skipped, errors: 0 });
+      } catch (e) {
+        if (e.code === 'STALE') return c.text(STALE_CONFIG, 409);
+        if (e.code !== 'ITEM_IMPORT') throw e;
+        const issue = { row: e.row, reason: e.message };
+        if (redirect) return summary('Impor dibatalkan', 'Tidak ada eksemplar yang disimpan. Perbaiki berkas lalu coba lagi.', [issue], 422);
+        return c.json({ total: rows.length, inserted: 0, copies: 0, errors: 1, details: { errors: [issue] } }, 422);
+      }
+    }
     const errors = [], valid = [], skipped = [];
     rows.forEach((row, index) => { const normalized = normalizeBook(row, row?._row || index + 1); if (normalized.error) errors.push(normalized.error); else valid.push(normalized.record); });
     let inserted = 0, stale = false;
@@ -456,7 +532,6 @@ export function createApp(store = makeStore(), env = process.env) {
       stale = true;
     }
     const report = { total: rows.length, valid: valid.length, inserted, skipped: skipped.length, errors: errors.length, details: { skipped: skipped.slice(0, 100), errors: errors.slice(0, 100) } };
-    const redirect = c.req.query('redirect') === '1';
     if (stale) {
       const unprocessed = valid.length - inserted - skipped.length;
       const error = 'Impor dihentikan karena sesi atau pengaturan berubah.';
@@ -465,28 +540,38 @@ export function createApp(store = makeStore(), env = process.env) {
       if (redirect) return c.html(shell('Impor dihentikan', `<main class="wrap content" id="content"><div class="card"><h1>Impor dihentikan</h1><p>${error}</p><p>${inserted} baris disimpan sebelum impor dihentikan; ${unprocessed} baris valid belum diproses.</p><p>${skipped.length} duplikat dilewati; ${errors.length} baris tidak valid.</p><a class="btn primary" href="/katalog?import=1">Kembali ke Koleksi</a></div></main>`, cfg.theme), 409);
       return c.json({ ...report, code: 'STALE', error, unprocessed }, 409);
     }
+    if (redirect && (errors.length || skipped.length)) return summary('Hasil impor',
+      `${inserted} judul disimpan. ${skipped.length} duplikat dilewati dan ${errors.length} baris tidak valid.`,
+      [...report.details.errors, ...report.details.skipped]);
     if (redirect) return c.redirect(`/katalog?imported=${inserted}&skipped=${skipped.length}&errors=${errors.length}&import=1`);
     return c.json(report, errors.length && !inserted ? 422 : 200);
   }
   app.post('/api/books/import', async c => {
     const session = await sessionSnapshot(c);
     if (!session.user) return c.text('unauthorized', 401);
-    const declaredSize = Number(c.req.header('content-length') || 0); if (declaredSize > IMPORT_LIMIT_BYTES) return c.json({ error: 'berkas terlalu besar (maks. 2 MB)' }, 413);
+    const problem = (message, status) => c.req.query('redirect') === '1'
+      ? c.html(layout(session.cfg, session.user, '/katalog', 'Impor Koleksi', 'Periksa berkas',
+        importReport('Berkas belum diimpor', message)), status)
+      : c.json({ error: message }, status);
+    const overhead = c.req.header('content-type')?.includes('multipart/form-data') ? 65536 : 0;
+    const declaredSize = Number(c.req.header('content-length') || 0); if (declaredSize > IMPORT_LIMIT_BYTES + overhead) return problem('berkas terlalu besar (maks. 2 MB)', 413);
     const type = c.req.header('content-type') || ''; let content = '', format = '';
     if (type.includes('multipart/form-data')) {
       const form = await c.req.formData().catch(() => null); const file = form?.get('file');
-      if (!file || typeof file === 'string') return c.json({ error: 'berkas CSV/JSON wajib diunggah' }, 400);
-      if (file.size > IMPORT_LIMIT_BYTES) return c.json({ error: 'berkas terlalu besar (maks. 2 MB)' }, 413);
+      if (!file || typeof file === 'string') return problem('berkas CSV/JSON wajib diunggah', 400);
+      if (file.size > IMPORT_LIMIT_BYTES) return problem('berkas terlalu besar (maks. 2 MB)', 413);
       content = await file.text(); format = `${file.name} ${file.type}`;
     } else {
-      content = await c.req.text(); if (Buffer.byteLength(content) > IMPORT_LIMIT_BYTES) return c.json({ error: 'berkas terlalu besar (maks. 2 MB)' }, 413); format = type;
+      content = await c.req.text(); if (Buffer.byteLength(content) > IMPORT_LIMIT_BYTES) return problem('berkas terlalu besar (maks. 2 MB)', 413); format = type;
     }
-    let rows; try { rows = parseImport(content, format); } catch (e) { return c.json({ error: e.message }, 400); }
+    let rows; try { rows = parseImport(content, format); }
+    catch (e) { return problem(e instanceof SyntaxError ? 'JSON tidak valid' : e.message, 400); }
     return importBooks(c, rows, session);
   });
   app.post('/api/books/seed', async c => {
     const session = await sessionSnapshot(c);
     if (!session.user) return c.text('unauthorized', 401);
+    if (production) return c.text('Data contoh hanya tersedia dalam mode demo.', 403);
     return importBooks(c, SAMPLE_BOOKS, session);
   });
   app.get('/api/records', async c => await sessionUser(c) ? c.json(await store.listRecords()) : c.text('unauthorized', 401));
@@ -506,27 +591,6 @@ export function createApp(store = makeStore(), env = process.env) {
     try { return c.json(await store.addRecord(record, fence), 201); }
     catch (e) { if (e.code === 'STALE') return c.text('stale generation', 409); throw e; }
   });
-  app.get('/api/backup', async c => {
-    c.header('Cache-Control', 'no-store');
-    const { config, gen } = await store.getConfigSnapshot();
-    if (!userForConfig(c, config)) return c.text('unauthorized', 401);
-    const data = await store.exportAll();
-    // Backups deliberately omit the live epoch. Re-check against the live config.
-    if (data.config.appSecret !== config.appSecret || (await store.getConfigSnapshot()).gen !== gen) return c.text('unauthorized', 401);
-    return c.json({ exportedAt: new Date().toISOString(), data });
-  });
-  app.post('/api/restore', async c => {
-    const { user, fence } = await sessionSnapshot(c);
-    if (!user) return c.text('unauthorized', 401);
-    const b = await c.req.json().catch(() => null); const data = b?.data || b;
-    try { validateBackup(data); } catch { return c.text('backup tidak valid', 400); }
-    try { await store.importAll(data, fence); }
-    catch (e) {
-      if (e.code === 'PROFILE_LOCKED') return c.text('Jenis perpustakaan pada cadangan berbeda. Pemulihan hanya menerima cadangan dengan jenis yang sama.', 409);
-      if (e.code === 'STALE') return c.text(STALE_CONFIG, 409);
-      throw e;
-    }
-    return c.json({ ok: true, records: data.records.length });
-  });
+  registerBackupRoutes(app, { store, guard, sessionSnapshot, sessionCookie, layout, sign, matchesSignature, production });
   return app;
 }

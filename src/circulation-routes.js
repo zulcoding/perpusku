@@ -1,4 +1,4 @@
-import { activeLoan, CirculationError, isActive, memberCode, newLoanId, resolveCopy } from './circulation.js';
+import { activeLoan, assertCopyLendable, CirculationError, isActive, memberCode, newLoanId, resolveCopy } from './circulation.js';
 import { circulationView, membersView } from './circulation-ui.js';
 import { circulationRevision } from './store.js';
 
@@ -80,7 +80,7 @@ export function registerCirculationRoutes(app, { store, guard, layout, sign, mat
       if (mode === 'pinjam' && form.book === undefined) return c.redirect(scanPath(mode, member), 303);
       const { record, copyNumber } = resolveCopy(snapshot.records, form.book, { returning: mode === 'kembali' });
       const active = activeLoan(snapshot.loans, record.id, copyNumber);
-      if (mode === 'pinjam' && active) throw new CirculationError(409, 'Eksemplar ini sedang dipinjam.');
+      if (mode === 'pinjam') assertCopyLendable(record, copyNumber, active);
       if (mode === 'kembali' && !active) throw new CirculationError(409, 'Tidak ada pinjaman aktif untuk eksemplar ini.');
       const copyVersion = snapshot.loans.filter(l => l.recordId === record.id && l.copyNumber === copyNumber).length;
       const token = makePreview(g, revision, mode === 'pinjam' ? { mode, loanId: newLoanId(), memberId: member.id, memberCode: member.code, recordId: record.id, copyNumber, copyVersion } : { mode, loanId: active.id });

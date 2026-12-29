@@ -164,7 +164,7 @@ test('Node smoke concurrently isolates two DATA_DIR states and ephemeral ports o
     const inheritedEnv = { ...process.env, DATABASE_URL: 'mysql://must-not-be-inherited.invalid/regression' };
     const childEnv = {
       ...inheritedEnv,
-      PORT: '0',
+      PERPUSKU_DEMO: '1', NODE_ENV: 'test', PORT: '0',
       HOST: '127.0.0.1',
       DATA_DIR: dataDir,
       REGRESSION_EXPECTED_DATA_DIR: dataDir
@@ -240,7 +240,7 @@ test('records API rejects malformed titles with 400 and does not mutate storage'
 
 
 test('CI commands pinned in workflow docs', async () => {
-  const cmd = 'for file in src/*.js; do node --check "$file"; done';
+  const cmd = "find src scripts -name '*.js' -print0 | xargs -0 -n1 node --check";
   const [wf, contrib, adr] = await Promise.all([
     readFile(join(repoRoot, '.github/workflows/ci.yml'), 'utf8'),
     readFile(join(repoRoot, 'CONTRIBUTING.md'), 'utf8'),
@@ -252,6 +252,8 @@ test('CI commands pinned in workflow docs', async () => {
     .map(line => line.slice('run:'.length).trim());
   expect(runCommands).toContain('bun test');
   expect(runCommands).toContain(cmd);
+  expect(wf).toContain('bun run release');
+  expect(wf).toContain('node scripts/check-release.js');
   expect(contrib).toContain(cmd);
   expect(adr).toContain(cmd);
 });

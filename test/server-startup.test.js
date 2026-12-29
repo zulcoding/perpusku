@@ -8,7 +8,7 @@ test('server refuses to listen when storage validation fails', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pustakaku-startup-'));
   try {
     await writeFile(join(dir, 'db.json'), '{"members":[{"name":"Nama Anggota Rahasia",}]}');
-    const env = { ...process.env, DATA_DIR: dir, PORT: '0' };
+    const env = { ...process.env, DATA_DIR: dir, PERPUSKU_DEMO: '1', NODE_ENV: 'test', PORT: '0' };
     delete env.DATABASE_URL;
     const result = spawnSync('node', ['src/server.js'], { env, encoding: 'utf8', timeout: 15000 });
     expect(result.status).toBe(1);

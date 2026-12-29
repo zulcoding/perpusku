@@ -1,3 +1,4 @@
+import { recordKey, checkItemCodes, planItems } from './item-import.js';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID, scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -29,10 +30,26 @@ const fencesConfigWrites = fields => Object.hasOwn(fields, 'profile') || Object.
 // data: hashes never leave in an export, and a restore invalidates every
 // token instead of resurrecting revoked ones (Dot PR#36 P1).
 const backupConfig = ({ circulationRevision, sessionEpoch, mcpTokens, mcpLedger, ...config }) => config;
-function restoredConfig(incoming, current) {
+// Ordinary loans, edits and imports do not rotate the session fence. Include
+// their actual content when a restore must match a previously downloaded state.
+export function backupVersion({ config, admins, records, members, loans }) {
+  const hash = createHash('sha256').update(JSON.stringify(backupConfig(config)));
+  for (const rows of [admins, records, members, loans]) {
+    hash.update('[');
+    for (const row of [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+      hash.update(JSON.stringify(row));
+    }
+    hash.update(']');
+  }
+  return hash.digest('hex');
+}
+function checkRestoreVersion(data, expected) {
+  if (backupVersion(data) !== expected) throw storeError('STALE', 'backup changed');
+}
+function restoredConfig(incoming, current, signOut) {
   // Restore data, not session state. In particular an old backup must never undo a logout.
   const config = { ...backupConfig(incoming), circulationRevision: randomUUID(), mcpTokens: [], mcpLedger: [] };
-  const epoch = incoming.appSecret === current.appSecret ? current.sessionEpoch : randomUUID();
+  const epoch = !signOut && incoming.appSecret === current.appSecret ? current.sessionEpoch : randomUUID();
   if (epoch !== undefined) config.sessionEpoch = epoch;
   return config;
 }
@@ -42,6 +59,25 @@ export const circulationRevision = cfg => cfg.circulationRevision || createHash(
 const checkRevision = (cfg, revision) => {
   if (!cfg.installed || circulationRevision(cfg) !== revision) throw storeError('STALE', 'stale circulation revision');
 };
+
+// The same book can have missing optional fields on SQL and empty strings on
+// disk. Hash a fixed field order (copy keys are integer indexes) and include
+// the restore revision so an old tab cannot write across a restore.
+export function recordEditVersion(record, revision) {
+  const values = [
+    revision, record.id, record.kind, record.title, record.author,
+    record.publisher ?? '', record.year ?? null, record.isbn ?? '',
+    record.classification ?? '', record.copies ?? 1, record.documentUrl ?? '',
+    record.shelf ?? '', record.copyStatus ?? {}, record.copyCodes ?? [],
+  ];
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex');
+}
+
+function checkRecordVersion(record, config, expectedVersion) {
+  if (expectedVersion !== undefined && expectedVersion !== recordEditVersion(record, circulationRevision(config))) {
+    throw new CirculationError(409, 'Data buku telah berubah. Perubahan Anda belum disimpan. Periksa data terbaru di bawah sebelum menyimpan kembali.');
+  }
+}
 
 export function validateBackup(d) {
   const str = v => typeof v === 'string' && v.trim().length > 0;
@@ -79,6 +115,7 @@ export function validateBackup(d) {
   if (d.admins.length < 1) throw new Error('invalid backup: no admin');
   const uniq = (arr, k) => new Set(arr.map(x => x[k])).size === arr.length;
   if (!uniq(d.admins, 'id') || !uniq(d.admins, 'username') || !uniq(d.records, 'id')) throw new Error('invalid backup: duplicate ids');
+  checkItemCodes(d.records);
   validateCirculation(d);
   return d;
 }
@@ -163,15 +200,21 @@ export class FileStore {
   async findAdmin(u) { return (await this.load()).admins.find(a => a.username === u) || null; }
   async listRecords() { return structuredClone((await this.load()).records); }
   async addRecord(r, fence) { return this.mutate(d => { const rec = { id: randomUUID(), ...r }; d.records.push(rec); return rec; }, fence); }
-  async updateRecord(id, fields, fence) { return this.mutate(d => {
+  async updateRecord(id, fields, fence, expectedVersion) { return this.mutate(d => {
     const rec = d.records.find(r => r.id === id);
     if (!rec) return null;
+    checkRecordVersion(rec, d.config, expectedVersion);
     assertRecordEdit(rec, fields, d.loans);
-    Object.assign(rec, fields);
+    Object.assign(rec, fields, { copies: fields.copies ?? rec.copies ?? 1 });
     if (!fields.shelf) delete rec.shelf;
     if (!fields.copyStatus || !Object.keys(fields.copyStatus).length) delete rec.copyStatus;
     if (!fields.documentUrl) delete rec.documentUrl;
     return structuredClone(rec);
+  }, fence); }
+  async importItems(groups, fence) { return this.mutate(d => {
+    const { add, skipped } = planItems(d.records, groups);
+    for (const book of add) d.records.push({ ...book, id: randomUUID() });
+    return { inserted: add.length, skipped };
   }, fence); }
   async importRecords(rows, fence) { return this.mutate(d => {
     const keys = new Set(d.records.map(recordKey)); let inserted = 0; const skipped = [];
@@ -213,22 +256,18 @@ export class FileStore {
     return receipt ? recordReceipt(d.config, receipt, loan) : loan;
   }, fence); }
   async exportAll() { const data = structuredClone(await this.load()); return { ...data, config: backupConfig(data.config) }; }
-  async importAll(d, fence) { validateBackup(d); const next = structuredClone({ members: [], loans: [], ...d });
+  async importAll(d, fence, { expectedVersion, signOut } = {}) { validateBackup(d); const next = structuredClone({ members: [], loans: [], ...d });
     await this.serialize(async () => {
-      const { config } = await this.load();
+      const current = await this.load();
+      const { config } = current;
       checkWriteFence(fence, this.generation, config);
       checkProfile(config, next.config.profile);
-      next.config = restoredConfig(next.config, config);
+      if (expectedVersion !== undefined) checkRestoreVersion(current, expectedVersion);
+      next.config = restoredConfig(next.config, config, signOut);
       await this.persist(next); this.data = next; this.generation++;
     });
   }
 }
-
-const cleanKey = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
-const recordKey = record => {
-  const isbn = String(record.isbn || '').replace(/[^0-9X]/gi, '').toUpperCase();
-  return isbn ? `isbn:${isbn}` : `book:${cleanKey(record.title)}|${cleanKey(record.author)}`;
-};
 
 const configSnapshotQuery = "SELECT k, v FROM app_config WHERE k IN ('main', 'generation')";
 const decodeConfigSnapshot = rows => {
@@ -237,15 +276,32 @@ const decodeConfigSnapshot = rows => {
 };
 const writeMysqlConfig = (conn, key, value) => conn.query('INSERT INTO app_config(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)', [key, JSON.stringify(value)]);
 
-const SELECT_RECORDS = 'SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies,document_url AS documentUrl,shelf,copy_status AS copyStatus FROM records';
+const SELECT_RECORDS = 'SELECT id,title,author,kind,publisher,publication_year AS year,isbn,classification,copies,document_url AS documentUrl,shelf,copy_status AS copyStatus,copy_codes AS copyCodes FROM records';
 const SELECT_MEMBERS = 'SELECT id,code,name,created_at AS createdAt FROM members';
 const SELECT_LOANS = 'SELECT id,member_id AS memberId,record_id AS recordId,copy_number AS copyNumber,loaned_at AS loanedAt,due_at AS dueAt,returned_at AS returnedAt FROM loans';
-const insertRecord = (conn, r) => conn.query('INSERT INTO records (id,title,author,kind,publisher,publication_year,isbn,classification,copies,document_url,shelf,copy_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null, r.copies ?? 1, r.documentUrl || null, r.shelf || null, r.copyStatus ? JSON.stringify(r.copyStatus) : null]);
-const insertMember = (conn, m) => conn.query('INSERT INTO members (id,code,name,created_at) VALUES(?,?,?,?)', [m.id, m.code, m.name, m.createdAt]);
-const insertLoan = (conn, l) => conn.query('INSERT INTO loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy) VALUES(?,?,?,?,?,?,?,?)', [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt, isActive(l) ? l.copyNumber : null]);
+// Keep the enclosing transaction and FK order, with at most 100 rows per
+// round trip. Only fixed table/column lists are passed as the target.
+async function insertRows(conn, target, rows, values) {
+  for (let start = 0; start < rows.length; start += 100) {
+    const batch = rows.slice(start, start + 100).map(values);
+    const tuple = '(' + batch[0].map(() => '?').join(',') + ')';
+    await conn.query('INSERT INTO ' + target + ' VALUES ' + batch.map(() => tuple).join(','), batch.flat());
+  }
+}
+const insertRecords = (conn, records) => insertRows(conn,
+  'records (id,title,author,kind,publisher,publication_year,isbn,classification,copies,document_url,shelf,copy_status,copy_codes)',
+  records, r => [r.id, r.title, r.author, r.kind, r.publisher || null, r.year || null, r.isbn || null, r.classification || null,
+    r.copies ?? 1, r.documentUrl || null, r.shelf || null, r.copyStatus ? JSON.stringify(r.copyStatus) : null,
+    r.copyCodes ? JSON.stringify(r.copyCodes) : null]);
+const insertMembers = (conn, members) => insertRows(conn, 'members (id,code,name,created_at)',
+  members, m => [m.id, m.code, m.name, m.createdAt]);
+const insertLoans = (conn, loans) => insertRows(conn,
+  'loans (id,member_id,record_id,copy_number,loaned_at,due_at,returned_at,active_copy)',
+  loans, l => [l.id, l.memberId, l.recordId, l.copyNumber, l.loanedAt, l.dueAt, l.returnedAt, isActive(l) ? l.copyNumber : null]);
 const recordRow = row => {
-  const out = Object.fromEntries(Object.entries(row).filter(([k, v]) => v !== null || !['publisher','year','isbn','classification','documentUrl','shelf','copyStatus'].includes(k)));
-  if (typeof out.copyStatus === 'string') { try { out.copyStatus = JSON.parse(out.copyStatus); } catch { delete out.copyStatus; } }
+  const out = Object.fromEntries(Object.entries(row).filter(([k, v]) => v !== null || !['publisher','year','isbn','classification','documentUrl','shelf','copyStatus','copyCodes'].includes(k)));
+  if (typeof out.copyCodes === 'string') out.copyCodes = JSON.parse(out.copyCodes);
+  if (typeof out.copyStatus === 'string') out.copyStatus = JSON.parse(out.copyStatus);
   return out;
 };
 const configValue = rows => rows[0] ? (typeof rows[0].v === 'string' ? JSON.parse(rows[0].v) : rows[0].v) : {};
@@ -320,6 +376,21 @@ async function migrateMariaV2(conn) {
     [mariaV2Checksum, new Date().toISOString()]);
 }
 
+// Keep earlier checksums intact for upgrades. The ordered array holds
+// original labels for each imported copy, starting at copy number one.
+const mariaV3Definition = 'ALTER TABLE records ADD COLUMN copy_codes JSON NULL';
+async function migrateMariaV3(conn) {
+  const checksum = createHash('sha256').update(mariaV3Definition).digest('hex');
+  const [applied] = await conn.query('SELECT checksum FROM schema_migrations WHERE version=3');
+  if (applied.length && applied[0].checksum !== checksum)
+    throw new Error('schema_migrations checksum mismatch for version 3; refusing to start');
+  const [columns] = await conn.query("SHOW COLUMNS FROM records WHERE Field='copy_codes'");
+  if (applied.length && !columns.length) throw new Error('Data instalasi tidak lengkap. Kolom copy_codes tidak ditemukan.');
+  if (applied.length) return;
+  if (!columns.length) await conn.query(mariaV3Definition);
+  await conn.query('INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (3, ?, ?)', [checksum, new Date().toISOString()]);
+}
+
 async function migrateMariaDb(pool) {
   const conn = await pool.getConnection();
   try {
@@ -332,6 +403,7 @@ async function migrateMariaDb(pool) {
         if (applied[0].checksum !== mariaMigrationChecksum)
           throw new Error('schema_migrations checksum mismatch for version 1; refusing to start');
         await migrateMariaV2(conn);
+        await migrateMariaV3(conn);
         return;
       }
       for (const statement of MARIA_V1_CREATE) await conn.query(statement);
@@ -387,6 +459,7 @@ async function migrateMariaDb(pool) {
       await conn.query('INSERT INTO schema_migrations (version, checksum, applied_at) VALUES (1, ?, ?)',
         [mariaMigrationChecksum, new Date().toISOString()]);
       await migrateMariaV2(conn);
+      await migrateMariaV3(conn);
     } finally {
       await conn.query("SELECT RELEASE_LOCK(CONCAT('perpusku_migrations:', DATABASE()))").catch(() => {});
     }
@@ -407,6 +480,25 @@ async function withDeadlockRetry(run) {
   }
 }
 
+// Inspect setup and data together. A partial SQL restore must never let the
+// installer delete existing holdings or silently reset a library.
+async function readInstallation(conn) {
+  const [[row]] = await conn.query(`SELECT
+    (SELECT v FROM app_config WHERE k='main') AS config,
+    EXISTS(SELECT 1 FROM app_config) AS hasConfig,
+    EXISTS(SELECT 1 FROM admins) AS hasAdmin,
+    EXISTS(SELECT 1 FROM records) AS hasBooks,
+    EXISTS(SELECT 1 FROM members) AS hasMembers,
+    EXISTS(SELECT 1 FROM loans) AS hasLoans`);
+  const cfg = typeof row.config === 'string' ? JSON.parse(row.config) : row.config;
+  if (cfg?.installed === true && Number(row.hasAdmin) && PROFILES.includes(cfg.profile) &&
+      typeof cfg.appSecret === 'string' && cfg.appSecret.length >= 32 && cfg.libraryName?.trim()) return true;
+  if ([row.hasConfig, row.hasAdmin, row.hasBooks, row.hasMembers, row.hasLoans].some(Number)) {
+    throw new Error('Data instalasi tidak lengkap. Periksa database dan pulihkan cadangan sebelum memulai ulang.');
+  }
+  return false;
+}
+
 export class MySqlStore {
   constructor(url) { this.url = url; this.pool = null; this.readyPromise = null; this.queue = Promise.resolve(); }
   serialize(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
@@ -421,6 +513,7 @@ export class MySqlStore {
     await this.readyPromise; return this.pool;
   }
   async ready() { await this.db(); }
+  async installationStatus() { return readInstallation(await this.db()); }
   async getConfig() { const [r] = await (await this.db()).query("SELECT v FROM app_config WHERE k='main'"); return r[0] ? (typeof r[0].v === 'string' ? JSON.parse(r[0].v) : r[0].v) : {}; }
   async getConfigSnapshot() {
     const [rows] = await (await this.db()).query(configSnapshotQuery);
@@ -463,44 +556,58 @@ export class MySqlStore {
   async listRecords() { const [r] = await (await this.db()).query(`${SELECT_RECORDS} ORDER BY title`); return r.map(recordRow); }
   async addRecord(r, fence) { return this.fencedWrite(fence, false, async conn => {
     const rec = { id: randomUUID(), copies: 1, ...r };
-    await insertRecord(conn, rec);
+    await insertRecords(conn, [rec]);
     return rec;
   }); }
-  async updateRecord(id, fields, fence) { return this.fencedWrite(fence, false, async conn => {
+  async updateRecord(id, fields, fence, expectedVersion) { return this.fencedWrite(fence, false, async (conn, config) => {
     const [rows] = await conn.query(`${SELECT_RECORDS} WHERE id=? FOR UPDATE`, [id]);
     if (!rows.length) return null;
+    const current = recordRow(rows[0]);
+    checkRecordVersion(current, config, expectedVersion);
     // Same invariant as FileStore, against loans locked in this
     // transaction; checkout serializes on the record row above.
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE record_id=? FOR UPDATE`, [id]);
-    assertRecordEdit(recordRow(rows[0]), fields, loans);
+    assertRecordEdit(current, fields, loans);
     await conn.query('UPDATE records SET title=?,author=?,publisher=?,publication_year=?,isbn=?,classification=?,copies=?,document_url=?,shelf=?,copy_status=? WHERE id=?',
       [fields.title, fields.author, fields.publisher || null, fields.year || null, fields.isbn || null,
-       fields.classification || null, fields.copies ?? 1, fields.documentUrl || null, fields.shelf || null,
+       fields.classification || null, fields.copies ?? current.copies ?? 1, fields.documentUrl || null, fields.shelf || null,
        fields.copyStatus && Object.keys(fields.copyStatus).length ? JSON.stringify(fields.copyStatus) : null, id]);
     const [updated] = await conn.query(`${SELECT_RECORDS} WHERE id=?`, [id]);
     return recordRow(updated[0]);
   }); }
+  async importItems(groups, fence) { return this.fencedWrite(fence, false, async conn => {
+    const [current] = await conn.query(SELECT_RECORDS);
+    const { add, skipped } = planItems(current.map(recordRow), groups);
+    await insertRecords(conn, add.map(book => ({ ...book, id: randomUUID() })));
+    return { inserted: add.length, skipped };
+  }); }
   async importRecords(rows, fence) { return this.fencedWrite(fence, false, async conn => {
     const [current] = await conn.query('SELECT title,author,isbn FROM records');
-    const keys = new Set(current.map(recordKey)); let inserted = 0; const skipped = [];
+    const keys = new Set(current.map(recordKey)); const pending = [], skipped = [];
     for (const { _row, ...record } of rows) {
       const key = recordKey(record);
       if (keys.has(key)) { skipped.push({ row: _row, reason: 'duplikat ISBN atau judul/pengarang' }); continue; }
-      await insertRecord(conn, { id: randomUUID(), ...record });
-      keys.add(key); inserted++;
+      pending.push({ id: randomUUID(), ...record });
+      keys.add(key);
     }
-    return { inserted, skipped };
+    await insertRecords(conn, pending);
+    return { inserted: pending.length, skipped };
   }); }
   async install(config, username, passwordHash, demo) { const db = await this.db(); return withDeadlockRetry(async () => { const conn = await db.getConnection();
     try { await conn.beginTransaction();
       const [r] = await conn.query("SELECT v FROM app_config WHERE k='main' FOR UPDATE");
       const cur = r[0] ? (typeof r[0].v === 'string' ? JSON.parse(r[0].v) : r[0].v) : {};
       if (cur.installed) { await conn.rollback(); return false; }
-      await conn.query('DELETE FROM loans'); await conn.query('DELETE FROM members');
-      await conn.query('DELETE FROM admins'); await conn.query('DELETE FROM records');
+      if (await readInstallation(conn)) { await conn.rollback(); return false; }
+      // Claim the installation with a unique insert even on hosts using
+      // READ COMMITTED, where locking a missing row may not lock the gap.
+      try { await conn.query("INSERT INTO app_config(k,v) VALUES('main',?)", [JSON.stringify(config)]); }
+      catch (error) {
+        if (error.code !== 'ER_DUP_ENTRY') throw error;
+        await conn.rollback(); return false;
+      }
       await conn.query('INSERT INTO admins VALUES(?,?,?)', [randomUUID(), username, passwordHash]);
       await conn.query('INSERT INTO records (id,title,author,kind,copies) VALUES(?,?,?,?,?)', [randomUUID(), demo.title, demo.author, demo.kind, 1]);
-      await conn.query("INSERT INTO app_config(k,v) VALUES('main',?) ON DUPLICATE KEY UPDATE v=VALUES(v)", [JSON.stringify(config)]);
       await conn.commit(); return true; } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); } }); }
   async circulate(revision, fence, fn) { return this.fencedWrite(fence, false, (conn, config) => {
     checkRevision(config, revision);
@@ -508,7 +615,7 @@ export class MySqlStore {
   }); }
   async createMember(input, revision, fence) { return this.circulate(revision, fence, async conn => {
     const member = registerMember([], input);
-    try { await insertMember(conn, member); }
+    try { await insertMembers(conn, [member]); }
     catch (e) { if (e.code === 'ER_DUP_ENTRY') throw new CirculationError(409, 'Kode kartu sudah digunakan.'); throw e; }
     return member;
   }); }
@@ -519,7 +626,7 @@ export class MySqlStore {
     const [records] = await conn.query(`${SELECT_RECORDS} WHERE id=? FOR UPDATE`, [input.recordId]);
     const [loans] = await conn.query(`${SELECT_LOANS} WHERE id=? OR (record_id=? AND copy_number=?)`, [input.loanId, input.recordId, input.copyNumber]);
     const loan = checkoutCopy({ members, records: records.map(recordRow), loans }, input);
-    try { await insertLoan(conn, loan); }
+    try { await insertLoans(conn, [loan]); }
     catch (e) { if (e.code === 'ER_DUP_ENTRY') throw new CirculationError(409, 'Eksemplar sedang dipinjam.'); throw e; }
     if (!receipt) return loan;
     const recorded = recordReceipt(config, receipt, loan);
@@ -538,40 +645,82 @@ export class MySqlStore {
     await writeMysqlConfig(conn, 'main', config);
     return recorded;
   }); }
+  // Keep public browsing independent of borrower details and loan history.
+  // Read the revision in the same transaction as the projected data so a
+  // concurrent restore can never mix records from two installations.
+  async catalogRead(view) {
+    const conn = await (await this.db()).getConnection();
+    try {
+      await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      await conn.beginTransaction();
+      const [rows] = await conn.query("SELECT v FROM app_config WHERE k='main'");
+      const config = configValue(rows);
+      const result = { revision: config.installed ? circulationRevision(config) : null };
+      if (view === 'cards') {
+        [result.members] = await conn.query('SELECT code,name FROM members');
+      } else {
+        const [records] = await conn.query(`${SELECT_RECORDS} ORDER BY title,id`);
+        result.records = records.map(recordRow);
+        if (view !== 'labels') {
+          [result.loans] = await conn.query('SELECT record_id AS recordId,copy_number AS copyNumber,returned_at AS returnedAt FROM loans WHERE returned_at IS NULL');
+        }
+        if (view === 'landing') {
+          const [counts] = await conn.query('SELECT COUNT(*) AS n FROM members');
+          result.memberCount = Number(counts[0].n);
+        }
+      }
+      await conn.commit();
+      return result;
+    } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
+  }
+  async readSnapshot(conn, includeAdmin) {
+    const [records] = await conn.query(`${SELECT_RECORDS} ORDER BY title`);
+    const [members] = await conn.query(SELECT_MEMBERS);
+    const [loans] = await conn.query(SELECT_LOANS);
+    const [rows] = await conn.query("SELECT v FROM app_config WHERE k='main'");
+    const config = configValue(rows);
+    const result = { records: records.map(recordRow), members, loans };
+    if (includeAdmin) {
+      const [admins] = await conn.query('SELECT id,username,password_hash AS passwordHash FROM admins');
+      Object.assign(result, { config: backupConfig(config), admins });
+    } else result.revision = config.installed ? circulationRevision(config) : null;
+    return result;
+  }
   async snapshot(includeAdmin = false) {
     const conn = await (await this.db()).getConnection();
     try {
       await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
       await conn.beginTransaction();
-      const [records] = await conn.query(`${SELECT_RECORDS} ORDER BY title`);
-      const [members] = await conn.query(SELECT_MEMBERS);
-      const [loans] = await conn.query(SELECT_LOANS);
-      const [rows] = await conn.query("SELECT v FROM app_config WHERE k='main'");
-      const config = configValue(rows);
-      const result = { records: records.map(recordRow), members, loans };
-      if (includeAdmin) {
-        const [admins] = await conn.query('SELECT id,username,password_hash AS passwordHash FROM admins');
-        Object.assign(result, { config: backupConfig(config), admins });
-      } else result.revision = config.installed ? circulationRevision(config) : null;
+      const result = await this.readSnapshot(conn, includeAdmin);
       await conn.commit(); return result;
     } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
   }
   async circulationSnapshot() { return this.snapshot(); }
   async exportAll() { return this.snapshot(true); }
-  async importAll(d, fence) {
+  async importAll(d, fence, { expectedVersion, signOut } = {}) {
     validateBackup(d); const next = structuredClone(d);
     await this.fencedWrite(fence, true, async (conn, config) => {
       checkProfile(config, next.config.profile);
-      await writeMysqlConfig(conn, 'main', restoredConfig(next.config, config));
+      // All app writers take the main config lock before touching data.
+      if (expectedVersion !== undefined) checkRestoreVersion(await this.readSnapshot(conn, true), expectedVersion);
+      await writeMysqlConfig(conn, 'main', restoredConfig(next.config, config, signOut));
       await conn.query('DELETE FROM loans'); await conn.query('DELETE FROM members');
       await conn.query('DELETE FROM admins'); await conn.query('DELETE FROM records');
-      for (const a of next.admins) await conn.query('INSERT INTO admins VALUES(?,?,?)', [a.id, a.username, a.passwordHash]);
-      for (const r of next.records) await insertRecord(conn, r);
-      for (const member of next.members ?? []) await insertMember(conn, member);
-      for (const loan of next.loans ?? []) await insertLoan(conn, loan);
+      await insertRows(conn, 'admins (id,username,password_hash)', next.admins, a => [a.id, a.username, a.passwordHash]);
+      await insertRecords(conn, next.records);
+      await insertMembers(conn, next.members ?? []);
+      await insertLoans(conn, next.loans ?? []);
     });
   }
 }
-export const makeStore = (env = process.env) => assertStoreContract(
-  env.DATABASE_URL ? new MySqlStore(env.DATABASE_URL) : new FileStore(env.DATA_DIR || './data')
-);
+export function makeStore(env = process.env) {
+  if (env.PERPUSKU_DEMO === '1' && env.NODE_ENV !== 'production' && !env.DATABASE_URL) {
+    return assertStoreContract(new FileStore(env.DATA_DIR || './data'));
+  }
+  let url;
+  try { url = new URL(env.DATABASE_URL); } catch { /* report a safe setup message */ }
+  if (url?.protocol !== 'mysql:' || !url.hostname || !url.username || !/^\/[^/]+$/.test(url.pathname)) {
+    throw new Error('Atur DATABASE_URL ke mysql://user:password@host:3306/database. Gunakan mode demo hanya di komputer lokal.');
+  }
+  return assertStoreContract(new MySqlStore(env.DATABASE_URL));
+}
