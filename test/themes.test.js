@@ -84,6 +84,14 @@ test('editorial quick-action focus ring contrasts with the banner in both modes'
   }
 });
 
+test('catalog filter selects shrink on narrow screens so default labels fit (visual 2026-12-30)', () => {
+  // Live 390px screenshot showed "Semua kategc": the 2-column catalog form
+  // leaves ~157px per select, too narrow for 16px text + .75rem padding.
+  for (const theme of THEMES) {
+    expect(cssForTheme(theme)).toContain('@media(max-width:30rem){.catalog-form{gap:.5rem}.catalog-form select{font-size:.8125rem;padding-inline:.45rem}}');
+  }
+});
+
 test('unknown, blank, non-string and markup-like theme IDs fall back without interpolation', () => {
   const fallback = shell('Judul', 'Konten', 'rindang');
   htmlHasTheme(fallback, DEFAULT_THEME);
