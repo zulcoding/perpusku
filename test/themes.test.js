@@ -84,6 +84,15 @@ test('editorial quick-action focus ring contrasts with the banner in both modes'
   }
 });
 
+test('catalog filters stack on narrow screens so 16px labels fit (visual 2026-12-30)', () => {
+  // Live 390px screenshot showed "Semua kategc": the 2-column catalog form
+  // leaves ~157px per select, too narrow for 16px text + .75rem padding.
+  // Stacking keeps the 16px control text (no iOS focus zoom) at 320-480px.
+  for (const theme of THEMES) {
+    expect(cssForTheme(theme)).toContain('@media screen and (max-width:30rem){.catalog-form{grid-template-columns:minmax(0,1fr)}}');
+  }
+});
+
 test('unknown, blank, non-string and markup-like theme IDs fall back without interpolation', () => {
   const fallback = shell('Judul', 'Konten', 'rindang');
   htmlHasTheme(fallback, DEFAULT_THEME);
