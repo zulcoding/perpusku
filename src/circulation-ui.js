@@ -50,7 +50,7 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   // and its own label in one frame dedupe instead of blocking each other.
   const scanIdentities = {};
   for (const r of eligible) (r.copyCodes ?? []).forEach((c, i) => { scanIdentities[String(c).toUpperCase()] = `${r.id}:${i + 1}`; });
-  for (const [k, rs] of isbnCounts) if (rs.length === 1 && copiesOf(rs[0]) === 1) scanIdentities[k] = `${rs[0].id}:1`;
+  for (const [k, rs] of isbnCounts) if (rs.length === 1 && copiesOf(rs[0]) === 1 && !(k in scanIdentities)) scanIdentities[k] = `${rs[0].id}:1`;
   const knownScanIdentities = jsonForScript(scanIdentities);
   return `
     <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan kamera, pemindai USB, atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>

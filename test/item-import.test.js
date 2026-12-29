@@ -10,6 +10,7 @@ import { parseCsv } from '../src/book-import.js';
 import { groupItems, planItems } from '../src/item-import.js';
 import { templateCsv } from '../src/import-ui.js';
 import { FileStore, MySqlStore, hashPw, validateBackup } from '../src/store.js';
+import { circulationView } from '../src/circulation-ui.js';
 
 const csv = 'judul,pengarang,isbn,eksemplar,kode_eksemplar,rak\nBuku A,Penulis,9786021234563,1,E001,B2\nBuku A,Penulis,9786021234563,1,E002,B2';
 const groups = groupItems(parseCsv(csv));
@@ -169,6 +170,18 @@ test('camera competition prefers known library labels over foreign barcodes', ()
   expect(selectScanValues([{ format: 'ean_13', value: '9786021234563' }, { format: 'code_128', value: 'E019' }], 'book')).toEqual(['E019']);
   expect(selectScanValues([{ format: 'ean_8', value: '96385074' }, { format: 'code_128', value: 'E999' }], 'book')).toEqual(['96385074']);
 }));
+
+test('ISBN alias never overwrites an issued numeric label identity', () => {
+  const snapshot = { records: [
+    { id: 'a', kind: 'book', title: 'A', copies: 1, isbn: '9786021234563', copyCodes: ['E019'] },
+    { id: 'b', kind: 'book', title: 'B', copies: 1, copyCodes: ['9786021234563'] },
+  ], members: [], loans: [] };
+  const html = circulationView({ snapshot, mode: 'kembali', csrf: 'x' });
+  const block = html.match(/const knownCopyScans = new Set\([\s\S]*?const checksumOk/);
+  const { selectScanValues } = new Function(`${block[0].replace(/const checksumOk$/, '')}; return { selectScanValues };`)();
+  expect(selectScanValues([{ format: 'code_128', value: 'E019' }, { format: 'code_128', value: '9786021234563' }], 'book'))
+    .toEqual(['E019', '9786021234563']);
+});
 
 test('conflicting item metadata aliases and multiple barcode columns reject the same batch', () => withStaffImport(async ({ store, upload }) => {
   const before = await store.listRecords();
