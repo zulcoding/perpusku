@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.js';
 import { resolveCopy } from '../src/circulation.js';
-import { resolveCopy as resolveDeskCopy } from '../src/mcp/circulation.js';
+import { normalizeMemberCode, resolveCopy as resolveDeskCopy } from '../src/mcp/circulation.js';
 import { parseCsv } from '../src/book-import.js';
 import { groupItems, planItems } from '../src/item-import.js';
 import { templateCsv } from '../src/import-ui.js';
@@ -89,6 +89,52 @@ test('conflicting shelf aliases cancel a retry batch before saving new titles', 
     errors: [{ row: 2, reason: expect.stringContaining('rak') }],
   } });
   expect(await store.listRecords()).toEqual(before);
+}));
+
+test('duplicate JSON keys cannot hide a conflict or save earlier rows', () => withStaffImport(async ({ store, upload }) => {
+  const before = await store.listRecords();
+  const first = { judul: 'Buku Baru', pengarang: 'Penulis', barcode: 'E002' };
+  const batch = fields => `[${JSON.stringify(first)},{"judul":"Cerita Desa","pengarang":"Penulis","barcode":"E001",${fields}}]`;
+  const duplicates = [
+    batch('"rak":"C3","rak":"B2","shelf":"B2"'),
+    `{"buku":${batch('"rak":"C3","r\\u0061k":"B2"')}}`,
+    `{"books":${batch('"barcode":"E003"')}}`,
+    `{"books":[],"books":[${JSON.stringify(first)}]}`,
+  ];
+  for (const body of duplicates) {
+    const response = await upload(body, '', 'application/json');
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain('berulang');
+    expect(await store.listRecords()).toEqual(before);
+  }
+  const title = 'Cerita {"rak":"A1", "rak":"B2"}';
+  const valid = [{ judul: title, pengarang: 'Penulis', barcode: 'E001', rak: 'B2', extra: { rak: 'C3' } }, first];
+  expect((await upload(JSON.stringify({ books: valid }), '', 'application/json')).status).toBe(200);
+  expect(resolveCopy(await store.listRecords(), 'E001').record.title).toBe(title);
+}));
+
+test('Unicode scans never fold onto a different ASCII label at the desk or via MCP', () => {
+  const records = [{ id: 'book', kind: 'book', copies: 2, copyCodes: ['ASS-1', 'AI-2'] }];
+  const snapshot = { records, loans: [] };
+  for (const code of ['Aß-1', 'Aı-2']) {
+    expect(() => resolveCopy(records, code)).toThrow('tidak ditemukan');
+    expect(resolveDeskCopy(snapshot, config, { copyCode: code })).toBeNull();
+    expect(normalizeMemberCode(code)).toBe('');
+  }
+  expect(resolveCopy(records, 'ass-1').copyNumber).toBe(1);
+  expect(resolveDeskCopy(snapshot, config, { copyCode: 'ai-2' }).copyNumber).toBe(2);
+  expect(normalizeMemberCode('ass-1')).toBe('ASS-1');
+});
+
+test('camera book filter accepts imported labels including E019 without accepting URLs or Unicode', () => withStaffImport(async ({ app, headers, upload }) => {
+  expect((await upload('judul,pengarang,barcode\nCerita Desa,Penulis,E019\nCerita Desa,Penulis,A.1/B_2-C')).status).toBe(200);
+  const html = await (await app.request('/sirkulasi?mode=kembali', { headers })).text();
+  const shape = html.match(/const scanShapeOk = \(value, field\) =>[\s\S]*?;\n/);
+  expect(shape).not.toBeNull();
+  const scanShapeOk = new Function(`${shape[0]}; return scanShapeOk;`)();
+  for (const code of ['E019', 'e019', 'A.1/B_2-C', 'A'.repeat(64)]) expect(scanShapeOk(code, 'book')).toBe(true);
+  for (const code of ['Aß-1', 'https://example.org', 'A'.repeat(65), '/E019']) expect(scanShapeOk(code, 'book')).toBe(false);
+  expect(scanShapeOk('A.1/B_2-C', 'member')).toBe(false);
 }));
 
 test('conflicting item metadata aliases and multiple barcode columns reject the same batch', () => withStaffImport(async ({ store, upload }) => {

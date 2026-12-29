@@ -12,6 +12,10 @@ When the input includes a barcode column, validate all rows as individual copies
 
 Codes use 1–64 ASCII characters, start with a letter or number and may contain periods, slashes, hyphens or underscores. Reserve ISBN-shaped scans and the colon separator. Compare codes case-insensitively. Reject malformed CSV quoting, conflicting non-empty metadata aliases, ambiguous matches and duplicate codes before inserting new titles. Use exactly one barcode column. Under the same configuration lock used for circulation and restore, recheck existing titles and labels. Repeating the same labeled rows skips those copies when the labels match in order, even if their case differs. Retries do not change the stored labels. Changing labeled holdings requires an explicit future inventory workflow. Preserve codes through edits and backup recovery.
 
+Reject repeated JSON property names within an object before importing any rows, including names written with equivalent JSON escapes. Check the original text after syntax validation because the parsed object retains only the last value. Distinct metadata aliases still follow the non-empty value rule.
+
+Validate imported label scans against the ASCII alphabet before comparing case, so `Aß-1` never selects `ASS-1`. When a collection has imported labels, the camera accepts their format alongside generated codes and ISBNs. The server still resolves the actual copy before confirmation.
+
 ## Alternatives and consequences
 
 A dedicated item table makes per-copy locations and indexing easier, but requires a migration for every existing physical copy. The ordered array suits a single shelf per title and requires the application to maintain uniqueness across records. All writers must use the store. Item import reads existing records and holds the write lock for the batch. Import during quiet periods. The title importer retains incremental commits. See [ADR 0003](0003-slims-inlislite-reference.md) for the separate work required to support specific external export formats.

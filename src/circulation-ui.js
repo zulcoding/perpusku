@@ -1,4 +1,5 @@
 import { copyCode, labelCode, copiesOf, copyStatusOf, isActive, LOAN_DAYS } from './circulation.js';
+import { ITEM_CODE_PATTERN } from './item-import.js';
 import { dateLabel, esc, icon, numberLabel } from './ui.js';
 
 export function circulationView({ snapshot, mode, member, preview, token, csrf, error, result, overdueOnly }) {
@@ -84,7 +85,8 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         const scanShapeOk = (value, field) => field === 'member'
           ? /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value)
           : /^[A-Za-z0-9_-]+:[1-9][0-9]*$/.test(value)
-            || /^(?:[0-9]{9}[0-9Xx]|[0-9]{13})$/.test(value.replace(/[\\s-]/g, ''));
+            || /^(?:[0-9]{9}[0-9Xx]|[0-9]{13})$/.test(value.replace(/[\\s-]/g, ''))
+            || (${records.some(record => record.copyCodes?.length)} && ${ITEM_CODE_PATTERN}.test(value));
         const checksumOk = (format, value) => {
           if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\\d+$/.test(value)) return true;
           const digits = [...value].map(Number), check = digits.pop();

@@ -142,11 +142,28 @@ export function parseCsv(source) {
   });
 }
 
+function parseImportJson(source) {
+  let parsed;
+  try { parsed = JSON.parse(source); } catch { throw new Error('JSON tidak valid'); }
+  const objects = [];
+  for (const [token] of source.matchAll(/[{}]|"(?:[^"\\]|\\.)*"\s*:?/g)) {
+    if (token === '{') objects.push(new Set());
+    else if (token === '}') objects.pop();
+    else if (token.endsWith(':')) {
+      const key = JSON.parse(token.slice(0, -1));
+      const keys = objects.at(-1);
+      if (keys.has(key)) throw new Error('Nama properti JSON tidak boleh berulang dalam satu objek.');
+      keys.add(key);
+    }
+  }
+  return parsed;
+}
+
 export function parseImport(textContent, format = '') {
   const source = String(textContent ?? ''); const type = String(format).toLowerCase();
   let rows;
   if (type.includes('json') || (!type.includes('csv') && /^[\s\uFEFF]*[\[{]/.test(source))) {
-    let parsed; try { parsed = JSON.parse(source.replace(/^\uFEFF/, '')); } catch { throw new Error('JSON tidak valid'); }
+    const parsed = parseImportJson(source.replace(/^\uFEFF/, ''));
     rows = Array.isArray(parsed) ? parsed : parsed?.books || parsed?.buku;
     if (!Array.isArray(rows)) throw new Error('JSON harus berupa array atau objek dengan properti books/buku');
   } else rows = parseCsv(source);

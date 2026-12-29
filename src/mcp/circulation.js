@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDemoRecord } from '../demo-record.js';
 import { publicIdFor } from '../catalog-ui.js';
 import { copyStatusOf, importedCopyNumber } from '../circulation.js';
+export { memberCode as normalizeMemberCode } from '../circulation.js';
 
 // MCP slice 6 circulation write helpers. Safety shape (design v2.3 §5):
 // circulation:write is opt-in per token; every write requires an
@@ -39,10 +40,6 @@ export function ledgerLookup(cfg, actor, key, digest) {
   if (!entry) return null;
   return entry.digest === digest ? { hit: true, result: entry.result } : { conflict: true };
 }
-
-
-export const normalizeMemberCode = value =>
-  (typeof value === 'string' ? value.trim().toUpperCase().slice(0, 64) : '');
 
 // Staff copy code is `<recordId>:<copyNumber>` (printed label barcode).
 // Also accept the opaque public id + explicit copyNumber, so a model that
