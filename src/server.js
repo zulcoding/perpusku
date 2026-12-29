@@ -1,18 +1,24 @@
 import { createApp } from './app.js';
-import { makeStore } from './store.js';
+import { prepareServer, runtimeConfig, startupMessage } from './runtime.js';
 
-const store = makeStore();
-const port = Number(process.env.PORT || 3000); const hostname = process.env.HOST;
-// Fail closed before listening: a checksum mismatch, refused migration, or
-// unreadable data file must stop startup with an actionable message, not
-// serve generic 500s from a half-open process. No top-level await: some
-// Bun hosting runtimes never finish evaluating an entry module that awaits
-// before Bun.serve (Hostinger returned 503 after PR #31).
-store.ready().then(async () => {
-  const app = createApp(store);
-  if (typeof Bun !== 'undefined') { Bun.serve({ port, hostname, fetch: app.fetch }); console.log(`bun listening ${port}`); }
-  else { const { serve } = await import('@hono/node-server'); serve({ fetch: app.fetch, port, hostname }, info => console.log(`node listening ${info.address}:${info.port}`)); }
-}, e => {
-  console.error(`startup refused: ${e.message}`);
+// No top-level await. The Bun web-app runner needs the entry module to
+// finish evaluation while the database connects and migrates.
+async function start() {
+  const runtime = runtimeConfig(process.env);
+  const { store, port, hostname, appEnv } = runtime;
+  await prepareServer(runtime);
+  const app = createApp(store, appEnv);
+  if (typeof Bun !== 'undefined') {
+    const server = Bun.serve({ port, hostname, fetch: app.fetch });
+    console.log(`bun listening ${hostname}:${server.port}`);
+    return;
+  }
+  const { serve } = await import('@hono/node-server');
+  const server = serve({ fetch: app.fetch, port, hostname }, info => console.log(`node listening ${info.address}:${info.port}`));
+  server.on('error', refuse);
+}
+function refuse(error) {
+  console.error(`startup refused: ${startupMessage(error)}`);
   process.exit(1);
-});
+}
+start().catch(refuse);

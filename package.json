@@ -1,1 +1,22 @@
-{"name":"library-spike-hono","version":"0.1.0","private":true,"type":"module","packageManager":"bun@1.5.0","engines":{"bun":">=1.5.0"},"scripts":{"start":"bun src/server.js","start:node":"node src/server.js","test":"bun test","build":"bun build src/server.js --target=bun --outdir=dist"},"dependencies":{"hono":"^4.6.0","@hono/node-server":"^1.13.0","mysql2":"^3.11.0"}}
+{
+  "name": "perpusku",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "start:node": "node src/server.js",
+    "start:bun": "bun src/server.js",
+    "demo": "PERPUSKU_DEMO=1 node src/server.js",
+    "test": "bun test",
+    "build": "bun build src/server.js --target=node --format=cjs --outfile=dist/server.cjs",
+    "release": "sh scripts/make-dist.sh"
+  },
+  "dependencies": {
+    "hono": "^4.6.0",
+    "@hono/node-server": "^1.13.0",
+    "mysql2": "^3.11.0"
+  }
+}

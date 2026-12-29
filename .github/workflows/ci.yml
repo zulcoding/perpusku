@@ -55,4 +55,20 @@ jobs:
         run: bun test
 
       - name: Check Node.js syntax
-        run: for file in src/*.js; do node --check "$file"; done
+        run: find src scripts -name '*.js' -print0 | xargs -0 -n1 node --check
+
+      - name: Build and verify standalone Node ZIP
+        env:
+          TEST_MARIADB_URL: mysql://perpusku_test:perpusku_test@127.0.0.1:${{ job.services.mariadb.ports[3306] }}/perpusku_test?connectTimeout=5000
+        run: |
+          bun run release
+          node scripts/check-release.js
+
+      - name: Save verified release
+        uses: actions/upload-artifact@v4
+        with:
+          name: perpusku-node
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error

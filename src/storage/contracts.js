@@ -3,7 +3,7 @@
 /** @typedef {{ gen: number, sessionEpoch: string|undefined }} SessionFence */
 /** @typedef {SessionFence | number} WriteFence */
 /** @typedef {StoreConfig & { installed: true, profile: LibraryProfile, libraryName: string, appSecret: string }} InstalledConfig */
-/** @typedef {{ title: string, author: string, kind: string, publisher?: string|null, year?: number|null, isbn?: string|null, classification?: string|null, copies?: number, documentUrl?: string|null }} RecordFields */
+/** @typedef {{ title: string, author: string, kind: string, publisher?: string|null, year?: number|null, isbn?: string|null, classification?: string|null, copies?: number, documentUrl?: string|null, shelf?: string, copyStatus?: Record<string,string>, copyCodes?: string[] }} RecordFields */
 /** @typedef {RecordFields & { copies: number }} ImportRecordFields */
 /** @typedef {{ title: string, author: string, kind: string }} DemoRecord */
 /** @typedef {RecordFields & { id: string }} CatalogRecord */
@@ -36,7 +36,8 @@
  * @typedef {object} CatalogPort
  * @property {() => Promise<CatalogRecord[]>} listRecords No ordering guarantee across adapters.
  * @property {(fields: RecordFields, fence?: WriteFence) => Promise<CatalogRecord>} addRecord Omitted copies means one copy, whether left absent or stored as 1.
- * @property {(id: string, fields: RecordFields, fence?: WriteFence) => Promise<CatalogRecord|null>} updateRecord Simple edit incl. shelf + per-copy status (rusak/hilang/referensi).
+ * @property {(id: string, fields: RecordFields, fence?: WriteFence, expectedVersion?: string) => Promise<CatalogRecord|null>} updateRecord Browser edits supply the displayed book version. Both adapters check it against the current book and restore revision inside the write.
+ * @property {(groups: (ImportRecordFields & {_row: number, copyCodes: string[]})[], fence?: WriteFence) => Promise<{inserted: number, skipped: number}>} importItems Atomic import of new titles, preserving labeled copies.
  * @property {(rows: (ImportRecordFields & {_row: number})[], fence?: WriteFence) => Promise<{inserted: number, skipped: {row: number, reason: string}[]}>} importRecords Each chunk commits separately under the same fence.
  */
 
@@ -67,9 +68,12 @@
  * Export is the store payload, not the HTTP wrapper. It omits internal fences.
  * Restore validates the payload and replaces data for the same profile, invalidating
  * both the generation and the circulation revision. Legacy payloads omit both arrays.
+ * If expectedVersion is set, compare the current backupVersion while holding
+ * the write lock and reject changes with STALE. signOut rotates all staff sessions.
+ * @typedef {{expectedVersion?: string, signOut?: boolean}} RestoreOptions
  * @typedef {object} BackupPort
  * @property {() => Promise<StoreBackup>} exportAll
- * @property {(data: StoreBackup|LegacyBackup, fence?: WriteFence) => Promise<void>} importAll
+ * @property {(data: StoreBackup|LegacyBackup, fence?: WriteFence, options?: RestoreOptions) => Promise<void>} importAll
  */
 
 /** @typedef {SetupPort & CatalogPort & CirculationPort & BackupPort} Store */
@@ -77,7 +81,7 @@
 /** @type {readonly (keyof Store)[]} */
 const requiredMethods = [
   'ready', 'getConfig', 'getConfigSnapshot', 'install', 'findAdmin', 'updateConfigFields', 'transitionConfig',
-  'listRecords', 'addRecord', 'updateRecord', 'importRecords',
+  'listRecords', 'addRecord', 'updateRecord', 'importRecords', 'importItems',
   'circulationSnapshot', 'createMember', 'checkout', 'checkin',
   'exportAll', 'importAll'
 ];

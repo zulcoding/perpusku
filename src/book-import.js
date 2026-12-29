@@ -3,15 +3,35 @@ const MAX_TEXT = { title: 255, author: 255, publisher: 255, isbn: 32, classifica
 const aliases = {
   title: ['judul', 'title'], author: ['pengarang', 'author', 'penulis'], publisher: ['penerbit', 'publisher'],
   year: ['tahun', 'year', 'tahun_terbit', 'publication_year'], isbn: ['isbn'],
+  shelf: ['rak', 'shelf', 'lokasi_rak'],
   classification: ['klasifikasi', 'classification', 'kelas'], copies: ['eksemplar', 'copies', 'jumlah'],
   documentUrl: ['document_url', 'documenturl', 'pdf_url', 'pdfurl', 'link_pdf', 'tautan_pdf', 'dokumen_url']
 };
 
 const keyName = value => String(value ?? '').replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[ -]+/g, '_');
-function valueFor(input, name) {
-  const normalized = new Map(Object.entries(input || {}).map(([key, value]) => [keyName(key), value]));
-  for (const alias of aliases[name]) if (normalized.has(alias)) return normalized.get(alias);
-  return undefined;
+const itemCodeAliases = ['kode_eksemplar', 'item_code', 'barcode', 'nomor_induk', 'copycode'];
+export const isItemCodeColumn = key => itemCodeAliases.includes(keyName(key));
+const fieldByAlias = new Map(Object.entries(aliases).flatMap(([field, keys]) => keys.map(key => [key, field])));
+function resolveBookFields(input, strictAliases) {
+  const entries = Object.entries(input).map(([key, value]) => [keyName(key), value]);
+  const values = {};
+  if (!strictAliases) {
+    const normalized = new Map(entries);
+    for (const [field, keys] of Object.entries(aliases)) {
+      values[field] = normalized.get(keys.find(key => normalized.has(key)));
+    }
+    return { values };
+  }
+  // Inspect each original field so normalized JSON keys cannot shadow one another.
+  for (const [key, value] of entries) {
+    const field = fieldByAlias.get(key);
+    if (!field) continue;
+    const trimmed = String(value ?? '').trim();
+    if (!trimmed) continue;
+    if (values[field] !== undefined && values[field] !== trimmed) return { conflict: aliases[field][0] };
+    values[field] = trimmed;
+  }
+  return { values };
 }
 const text = (value, max) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
 
@@ -27,21 +47,24 @@ export function validDocumentUrl(value) {
   } catch { return ''; }
 }
 
-export function normalizeBook(input, row) {
+export function normalizeBook(input, row, { strictAliases = false } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: { row, reason: 'baris harus berupa objek buku' } };
-  const title = text(valueFor(input, 'title'), MAX_TEXT.title);
-  const author = text(valueFor(input, 'author'), MAX_TEXT.author);
-  const publisher = text(valueFor(input, 'publisher'), MAX_TEXT.publisher);
-  const isbn = text(valueFor(input, 'isbn'), MAX_TEXT.isbn).replace(/[\s-]/g, '').toUpperCase();
-  const classification = text(valueFor(input, 'classification'), MAX_TEXT.classification);
-  const rawYear = valueFor(input, 'year'); const rawCopies = valueFor(input, 'copies');
-  const rawDocumentUrl = valueFor(input, 'documentUrl');
+  const { values, conflict } = resolveBookFields(input, strictAliases);
+  if (conflict) return { error: { row, reason: `Kolom alias untuk ${conflict} berisi nilai berbeda.` } };
+  const title = text(values.title, MAX_TEXT.title);
+  const author = text(values.author, MAX_TEXT.author);
+  const publisher = text(values.publisher, MAX_TEXT.publisher);
+  const isbn = text(values.isbn, MAX_TEXT.isbn).replace(/[\s-]/g, '').toUpperCase();
+  const classification = text(values.classification, MAX_TEXT.classification);
+  const shelf = String(values.shelf ?? '').trim();
+  if (shelf.length > 64) return { error: { row, reason: 'rak terlalu panjang (maks. 64)' } };
+  const { year: rawYear, copies: rawCopies, documentUrl: rawDocumentUrl } = values;
   const documentUrl = validDocumentUrl(rawDocumentUrl);
   if (rawDocumentUrl !== undefined && rawDocumentUrl !== null && String(rawDocumentUrl).trim() !== '' && !documentUrl) return { error: { row, reason: 'tautan dokumen harus URL https yang valid' } };
   if (!title) return { error: { row, reason: 'judul wajib diisi' } };
   if (!author) return { error: { row, reason: 'pengarang wajib diisi' } };
-  if (String(valueFor(input, 'title') ?? '').trim().length > MAX_TEXT.title) return { error: { row, reason: 'judul terlalu panjang (maks. 255)' } };
-  if (String(valueFor(input, 'author') ?? '').trim().length > MAX_TEXT.author) return { error: { row, reason: 'pengarang terlalu panjang (maks. 255)' } };
+  if (String(values.title ?? '').trim().length > MAX_TEXT.title) return { error: { row, reason: 'judul terlalu panjang (maks. 255)' } };
+  if (String(values.author ?? '').trim().length > MAX_TEXT.author) return { error: { row, reason: 'pengarang terlalu panjang (maks. 255)' } };
   if (isbn && !/^(?:\d{9}[\dX]|\d{13})$/.test(isbn)) return { error: { row, reason: 'ISBN harus 10 atau 13 digit' } };
   if (isbn && !validIsbn(isbn)) return { error: { row, reason: 'checksum ISBN tidak valid' } };
   let year = null;
@@ -54,7 +77,7 @@ export function normalizeBook(input, row) {
     copies = Number(rawCopies);
     if (!Number.isInteger(copies) || copies < 1 || copies > 100000) return { error: { row, reason: 'eksemplar harus bilangan 1–100000' } };
   }
-  return { record: { _row: row, title, author, publisher, year, isbn, classification, copies, ...(documentUrl ? { documentUrl } : {}), kind: 'book' } };
+  return { record: { _row: row, title, author, publisher, year, isbn, classification, copies, ...(shelf ? { shelf } : {}), ...(documentUrl ? { documentUrl } : {}), kind: 'book' } };
 }
 
 function validIsbn(isbn) {
@@ -63,30 +86,60 @@ function validIsbn(isbn) {
   return sum % 11 === 0;
 }
 
+function csvSeparator(input) {
+  // Count only unquoted separators in the header, not quoted column text.
+  let quoted = false, commas = 0, semicolons = 0;
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (char === '"') quoted = !quoted;
+    else if (!quoted) {
+      if (char === '\r' || char === '\n') break;
+      if (char === ',') commas++;
+      if (char === ';') semicolons++;
+    }
+  }
+  return semicolons > commas ? ';' : ',';
+}
+
 export function parseCsv(source) {
   const input = String(source ?? '').replace(/^\uFEFF/, '');
-  const firstLine = input.split(/\r?\n/, 1)[0] || '';
-  const separator = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ';' : ',';
-  const rows = []; let cells = []; let cell = ''; let quoted = false;
+  const separator = csvSeparator(input);
+  const rows = []; let cells = []; let cell = ''; let quoted = false; let closed = false;
   for (let i = 0; i < input.length; i++) {
     const char = input[i];
     if (quoted) {
       if (char === '"' && input[i + 1] === '"') { cell += '"'; i++; }
-      else if (char === '"') quoted = false;
+      else if (char === '"') { quoted = false; closed = true; }
       else cell += char;
-    } else if (char === '"') quoted = true;
-    else if (char === separator) { cells.push(cell); cell = ''; }
-    else if (char === '\n') { cells.push(cell.replace(/\r$/, '')); rows.push(cells); cells = []; cell = ''; }
-    else cell += char;
+    } else if (char === separator || char === '\n' || char === '\r') {
+      cells.push(cell); cell = ''; closed = false;
+      if (char !== separator) {
+        rows.push(cells); cells = [];
+        if (char === '\r' && input[i + 1] === '\n') i++;
+      }
+    } else if (closed) {
+      throw new Error('Kutip penutup CSV harus diikuti pemisah atau akhir baris');
+    } else if (char === '"') {
+      if (cell.length) throw new Error('CSV hanya mengizinkan kutip pembuka di awal kolom');
+      quoted = true;
+    } else cell += char;
   }
   if (quoted) throw new Error('CSV memiliki kutip yang tidak ditutup');
-  if (cell.length || cells.length) { cells.push(cell.replace(/\r$/, '')); rows.push(cells); }
+  if (closed || cell.length || cells.length) { cells.push(cell); rows.push(cells); }
   while (rows.length && rows[rows.length - 1].every(v => !v.trim())) rows.pop();
   if (rows.length < 2) throw new Error('CSV harus memiliki header dan sedikitnya satu baris data');
   const headers = rows[0].map(keyName);
+  if (new Set(headers).size !== headers.length) throw new Error('nama kolom CSV tidak boleh berulang');
   if (!headers.includes('judul') && !headers.includes('title')) throw new Error('header judul tidak ditemukan');
   if (!headers.some(h => ['pengarang', 'author', 'penulis'].includes(h))) throw new Error('header pengarang tidak ditemukan');
-  return rows.slice(1).filter(row => row.some(v => v.trim())).map(row => Object.fromEntries(headers.map((header, index) => [header, row[index] ?? ''])));
+  const itemCsv = headers.some(isItemCodeColumn);
+  return rows.slice(1).filter(row => row.some(v => v.trim())).map((row, index) => {
+    // Check the parsed cells before mapping can discard or pad any fields.
+    if (itemCsv && row.length !== headers.length) {
+      throw new Error(`Baris ${index + 1}: jumlah kolom CSV tidak sesuai dengan header (${row.length}, seharusnya ${headers.length}).`);
+    }
+    return Object.fromEntries(headers.map((header, column) => [header, row[column] ?? '']));
+  });
 }
 
 export function parseImport(textContent, format = '') {
