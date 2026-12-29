@@ -138,7 +138,7 @@ test('camera book filter accepts imported labels including E019 without acceptin
 }));
 
 test('camera competition prefers known library labels over foreign barcodes', () => withStaffImport(async ({ app, headers, upload }) => {
-  expect((await upload('judul,pengarang,barcode,isbn\nCerita Desa,Penulis,E019,978-602-123456-3', '', 'text/csv')).status).toBe(200);
+  expect((await upload('judul,pengarang,barcode,isbn\nCerita Desa,Penulis,E019,978-602-123456-3\nCerita Kota,Penulis,E020,978-602-654321-9\nCerita Kota,Penulis,E021,978-602-654321-9', '', 'text/csv')).status).toBe(200);
   const html = await (await app.request('/sirkulasi?mode=kembali', { headers })).text();
   const block = html.match(/const knownCopyScans = new Set\([\s\S]*?const checksumOk/);
   expect(block).not.toBeNull();
@@ -153,6 +153,12 @@ test('camera competition prefers known library labels over foreign barcodes', ()
   // Unknown-only frames keep old behavior (server answers not-found).
   expect(preferKnownScans(['E999'], 'book')).toEqual(['E999']);
   expect(preferKnownScans(['ZZ-9'], 'member')).toEqual(['ZZ-9']);
+  // Multi-copy ISBN is title-level: it must not block its own copy
+  // label in the same frame (Dot PR#76 P2); two real labels still both
+  // compete (ambiguity preserved).
+  expect(knownScan('9786026543219', 'book')).toBe(false);
+  expect(preferKnownScans(['9786026543219', 'E020'], 'book')).toEqual(['E020']);
+  expect(preferKnownScans(['E020', 'E021'], 'book')).toEqual(['E020', 'E021']);
 }));
 
 test('conflicting item metadata aliases and multiple barcode columns reject the same batch', () => withStaffImport(async ({ store, upload }) => {

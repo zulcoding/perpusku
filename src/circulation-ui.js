@@ -1,5 +1,6 @@
 import { copyCode, labelCode, copiesOf, copyStatusOf, isActive, LOAN_DAYS } from './circulation.js';
 import { ITEM_CODE_PATTERN } from './item-import.js';
+import { isDemoRecord } from './demo-record.js';
 import { dateLabel, esc, icon, numberLabel } from './ui.js';
 
 export function circulationView({ snapshot, mode, member, preview, token, csrf, error, result, overdueOnly }) {
@@ -35,9 +36,15 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   // this library actually issued must outrank a foreign barcode in the
   // same frame. Staff-only page; values are already visible in Katalog.
   const jsonForScript = value => JSON.stringify(value).replace(/</g, '\\u003c');
-  const knownCopyScans = jsonForScript([...new Set(records.flatMap(r => (r.copyCodes ?? []).map(c => String(c).toUpperCase())))]);
-  const knownIsbnScans = jsonForScript([...new Set(records.flatMap(r => r.isbn ? [String(r.isbn).replace(/[\s-]/g, '').toUpperCase()] : []))]);
-  const knownRecordCopies = jsonForScript(Object.fromEntries(records.map(r => [r.id, copiesOf(r)])));
+  // Eligibility mirrors resolveCopy: only values the desk can actually
+  // resolve compete as known. A multi-copy/ambiguous ISBN identifies a
+  // title, not a copy, so it must never block its own copy label.
+  const eligible = records.filter(r => r.kind === 'book' && (!checkout || !isDemoRecord(r)));
+  const knownCopyScans = jsonForScript([...new Set(eligible.flatMap(r => (r.copyCodes ?? []).map(c => String(c).toUpperCase())))]);
+  const isbnCounts = new Map();
+  for (const r of eligible) if (r.isbn) { const k = String(r.isbn).replace(/[\s-]/g, '').toUpperCase(); isbnCounts.set(k, [...(isbnCounts.get(k) ?? []), r]); }
+  const knownIsbnScans = jsonForScript([...isbnCounts].filter(([, rs]) => rs.length === 1 && copiesOf(rs[0]) === 1).map(([k]) => k));
+  const knownRecordCopies = jsonForScript(Object.fromEntries(eligible.map(r => [r.id, copiesOf(r)])));
   const knownMemberScans = jsonForScript(members.map(m => String(m.code).toUpperCase()));
   return `
     <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan kamera, pemindai USB, atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>
