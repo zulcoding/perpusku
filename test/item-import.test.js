@@ -138,11 +138,11 @@ test('camera book filter accepts imported labels including E019 without acceptin
 }));
 
 test('camera competition prefers known library labels over foreign barcodes', () => withStaffImport(async ({ app, headers, upload }) => {
-  expect((await upload('judul,pengarang,barcode,isbn\nCerita Desa,Penulis,E019,978-602-123456-3\nCerita Kota,Penulis,E020,978-602-654321-9\nCerita Kota,Penulis,E021,978-602-654321-9\nCerita Ritel,Penulis,4006381333931,', '', 'text/csv')).status).toBe(200);
+  expect((await upload('judul,pengarang,barcode,isbn\nCerita Desa,Penulis,E019,978-602-123456-3\nCerita Kota,Penulis,E020,978-602-654321-9\nCerita Kota,Penulis,E021,978-602-654321-9\nCerita Ritel,Penulis,96385074,', '', 'text/csv')).status).toBe(200);
   const html = await (await app.request('/sirkulasi?mode=kembali', { headers })).text();
   const block = html.match(/const knownCopyScans = new Set\([\s\S]*?const checksumOk/);
   expect(block).not.toBeNull();
-  const { knownScan, preferKnownScans } = new Function(`${block[0].replace(/const checksumOk$/, '')}; return { knownScan, preferKnownScans, selectScanValues };`)();
+  const { knownScan, preferKnownScans, selectScanValues } = new Function(`${block[0].replace(/const checksumOk$/, '')}; return { knownScan, preferKnownScans, selectScanValues };`)();
   expect(knownScan('e019', 'book')).toBe(true);
   expect(knownScan('9786021234563', 'book')).toBe(true);
   expect(knownScan('E999', 'book')).toBe(false);
@@ -165,9 +165,9 @@ test('camera competition prefers known library labels over foreign barcodes', ()
   expect(preferKnownScans(['9786021234563', 'E020'], 'book')).toEqual(['9786021234563', 'E020']);
   // Known retail-shaped label beside another known copy stays ambiguous:
   // rank filtering never discards a known code (Sol PR#76 R4).
-  expect(selectScanValues([{ format: 'code_128', value: 'E019' }, { format: 'ean_13', value: '4006381333931' }], 'book')).toEqual(['E019', '4006381333931']);
+  expect(selectScanValues([{ format: 'code_128', value: 'E019' }, { format: 'ean_8', value: '96385074' }], 'book')).toEqual(['E019', '96385074']);
   expect(selectScanValues([{ format: 'ean_13', value: '9786021234563' }, { format: 'code_128', value: 'E019' }], 'book')).toEqual(['E019']);
-  expect(selectScanValues([{ format: 'ean_13', value: '4006381333931' }, { format: 'code_128', value: 'E999' }], 'book')).toEqual(['4006381333931']);
+  expect(selectScanValues([{ format: 'ean_8', value: '96385074' }, { format: 'code_128', value: 'E999' }], 'book')).toEqual(['96385074']);
 }));
 
 test('conflicting item metadata aliases and multiple barcode columns reject the same batch', () => withStaffImport(async ({ store, upload }) => {
