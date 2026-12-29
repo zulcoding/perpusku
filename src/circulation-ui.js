@@ -147,6 +147,19 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
           }
           return [...byIdentity.values()];
         };
+        // Frame selection: known codes compete only with each other
+        // (identity-deduped); retail rank filtering applies only to
+        // unknown-only frames, so a known retail-shaped label is never
+        // silently dropped beside another known copy (Sol PR#76 R4).
+        const selectScanValues = (codes, field) => {
+          const known = codes.filter(code => knownScan(code.value, field));
+          if (known.length) return preferKnownScans(known.map(code => code.value), field);
+          const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
+            : code.format === 'ean_13' && /^97[89]/.test(code.value) ? 1 : 2;
+          const ranked = [...codes].sort((a, b) => rank(a) - rank(b));
+          const usable = ranked.some(code => rank(code) < 2) ? ranked.filter(code => rank(code) < 2) : ranked;
+          return usable.map(code => code.value);
+        };
         const checksumOk = (format, value) => {
           if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\\d+$/.test(value)) return true;
           const digits = [...value].map(Number), check = digits.pop();
@@ -193,29 +206,21 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
                 // Stop/close during detect wins: never submit after close.
                 if (done || gen !== generation) return;
                 const limit = scan.maxLength > 0 ? scan.maxLength : 96;
-                // Prefer library codes (QR/Code128/39) and ISBNs over retail
-                // barcodes that happen to be in frame at the same time.
-                const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
-                  : code.format === 'ean_13' && /^97[89]/.test(code.rawValue.trim()) ? 1 : 2;
                 const shaped = found
                   .filter(code => { const v = code.rawValue?.trim(); return v && scanValueOk(v, limit) && scanShapeOk(v, scan.name) && checksumOk(code.format, v); })
-                  .sort((a, b) => rank(a) - rank(b));
-                const knownValues = new Set(preferKnownScans(shaped.map(code => code.rawValue.trim()), scan.name));
-                const candidates = shaped.filter(code => knownValues.has(code.rawValue.trim()));
-                // Retail barcodes never compete with a library code/ISBN.
-                const usable = candidates.some(code => rank(code) < 2) ? candidates.filter(code => rank(code) < 2) : candidates;
-                const distinct = [...new Set(usable.map(code => code.rawValue.trim()))];
+                  .map(code => ({ format: code.format, value: code.rawValue.trim() }));
+                const distinct = [...new Set(selectScanValues(shaped, scan.name))];
                 if (distinct.length > 1) {
                   status.textContent = 'Beberapa kode terdeteksi sekaligus. Arahkan kamera ke satu kode saja.';
                   return;
                 }
-                const hit = usable[0];
+                const hit = distinct[0];
                 if (!hit) {
                   if (found.some(code => { const v = code.rawValue?.trim(); return v && !scanValueOk(v, limit); })) status.textContent = 'Kode terdeteksi tidak valid atau terlalu panjang, tidak dipakai. Pakai pemindai USB atau ketik kode.';
                   return;
                 }
                 done = true;
-                scan.value = hit.rawValue.trim();
+                scan.value = hit;
                 stopCamera();
                 scan.form.requestSubmit();
               } catch { /* frame belum terbaca, lanjut */ } finally { detecting = false; }
