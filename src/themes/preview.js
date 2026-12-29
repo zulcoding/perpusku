@@ -61,14 +61,25 @@ export function renderThemePreview(pkg, { surface = 'landing', mode = 'light', d
   }
   // A registered built-in package validates as built-in; identity check, so
   // a user package merely claiming a built-in id still hits reserved_id.
-  const { ok, errors } = validateThemePackage(pkg, { builtin: THEMES.some(theme => theme.package === pkg) });
+  const registered = THEMES.find(theme => theme.package === pkg);
+  const { ok, errors } = validateThemePackage(pkg, { builtin: Boolean(registered) });
   if (!ok) return { ok: false, errors };
-  const cfg = { ...data.cfg, theme: ephemeralTheme(pkg) };
+  // Exact registered package renders through its registry id so built-in
+  // overrides are included, byte-identical to installed. A package merely
+  // claiming a built-in id was rejected above (reserved_id); custom packages
+  // stay ephemeral and can never carry raw CSS.
+  const cfg = { ...data.cfg, theme: registered ? registered.id : ephemeralTheme(pkg) };
   let html;
   if (surface === 'landing') html = landingPage(cfg, data.profileLabel, data.items, data.memberCount);
   else if (surface === 'katalog') html = publicCatalog(cfg, catalogView(data.items, {}, false, cfg.appSecret, { previewLimit: PREVIEW_CATALOG_LIMIT }));
   else html = loginPage(cfg);
-  if (mode === 'dark') html = html.replace('data-color-mode="light"', 'data-color-mode="dark"');
+  // The requested preview mode wins over the browser's pk-theme preference:
+  // pin the attribute and swap the shell script for a toggle-only variant
+  // that neither reads nor writes localStorage, so previewing Terang/Gelap
+  // never flips the admin's saved preference.
+  html = html.replace('data-color-mode="light"', `data-color-mode="${mode}"`)
+    .replace(/<script>try\{if\(localStorage\.getItem\('pk-theme'\).*?<\/script>/,
+      `<script>function pkTheme(){const root=document.documentElement;root.dataset.colorMode=root.dataset.colorMode==='dark'?'light':'dark'}</script>`);
   const bytes = new TextEncoder().encode(html).length;
   if (bytes > PREVIEW_MAX_BYTES) {
     return { ok: false, errors: [{ path: 'preview', code: 'too_large', message: `preview is ${bytes} bytes, cap is ${PREVIEW_MAX_BYTES}` }] };
