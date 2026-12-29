@@ -84,11 +84,12 @@ test('editorial quick-action focus ring contrasts with the banner in both modes'
   }
 });
 
-test('catalog filter selects shrink on narrow screens so default labels fit (visual 2026-12-30)', () => {
+test('catalog filters stack on narrow screens so 16px labels fit (visual 2026-12-30)', () => {
   // Live 390px screenshot showed "Semua kategc": the 2-column catalog form
   // leaves ~157px per select, too narrow for 16px text + .75rem padding.
+  // Stacking keeps the 16px control text (no iOS focus zoom) at 320-480px.
   for (const theme of THEMES) {
-    expect(cssForTheme(theme)).toContain('@media(max-width:30rem){.catalog-form{gap:.5rem}.catalog-form select{font-size:.8125rem;padding-inline:.45rem}}');
+    expect(cssForTheme(theme)).toContain('@media screen and (max-width:30rem){.catalog-form{grid-template-columns:minmax(0,1fr)}}');
   }
 });
 
