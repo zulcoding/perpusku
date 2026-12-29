@@ -140,12 +140,14 @@ test('camera book filter accepts imported labels including E019 without acceptin
 test('camera competition prefers known library labels over foreign barcodes', () => withStaffImport(async ({ app, headers, upload }) => {
   expect((await upload('judul,pengarang,barcode,isbn\nCerita Desa,Penulis,E019,978-602-123456-3', '', 'text/csv')).status).toBe(200);
   const html = await (await app.request('/sirkulasi?mode=kembali', { headers })).text();
-  const block = html.match(/const knownBookScans = new Set\([\s\S]*?const checksumOk/);
+  const block = html.match(/const knownCopyScans = new Set\([\s\S]*?const checksumOk/);
   expect(block).not.toBeNull();
   const { knownScan, preferKnownScans } = new Function(`${block[0].replace(/const checksumOk$/, '')}; return { knownScan, preferKnownScans };`)();
   expect(knownScan('e019', 'book')).toBe(true);
   expect(knownScan('9786021234563', 'book')).toBe(true);
   expect(knownScan('E999', 'book')).toBe(false);
+  expect(knownScan('E-019', 'book')).toBe(false);
+  expect(preferKnownScans(['E-019', 'E019'], 'book')).toEqual(['E019']);
   // Foreign code beside a known label no longer blocks the frame.
   expect(preferKnownScans(['E999', 'E019'], 'book')).toEqual(['E019']);
   // Unknown-only frames keep old behavior (server answers not-found).

@@ -35,10 +35,8 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   // this library actually issued must outrank a foreign barcode in the
   // same frame. Staff-only page; values are already visible in Katalog.
   const jsonForScript = value => JSON.stringify(value).replace(/</g, '\\u003c');
-  const knownBookScans = jsonForScript([...new Set(records.flatMap(r => [
-    ...(r.copyCodes ?? []).map(c => String(c).toUpperCase()),
-    ...(r.isbn ? [String(r.isbn).replace(/[\s-]/g, '').toUpperCase()] : []),
-  ]))]);
+  const knownCopyScans = jsonForScript([...new Set(records.flatMap(r => (r.copyCodes ?? []).map(c => String(c).toUpperCase())))]);
+  const knownIsbnScans = jsonForScript([...new Set(records.flatMap(r => r.isbn ? [String(r.isbn).replace(/[\s-]/g, '').toUpperCase()] : []))]);
   const knownRecordCopies = jsonForScript(Object.fromEntries(records.map(r => [r.id, copiesOf(r)])));
   const knownMemberScans = jsonForScript(members.map(m => String(m.code).toUpperCase()));
   return `
@@ -97,13 +95,17 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
           : /^[A-Za-z0-9_-]+:[1-9][0-9]*$/.test(value)
             || /^(?:[0-9]{9}[0-9Xx]|[0-9]{13})$/.test(value.replace(/[\\s-]/g, ''))
             || (${records.some(record => record.copyCodes?.length)} && ${ITEM_CODE_PATTERN}.test(value));
-        const knownBookScans = new Set(${knownBookScans});
+        const knownCopyScans = new Set(${knownCopyScans});
+        const knownIsbnScans = new Set(${knownIsbnScans});
         const knownRecordCopies = ${knownRecordCopies};
         const knownMemberScans = new Set(${knownMemberScans});
         const knownScan = (value, field) => {
           if (field === 'member') return knownMemberScans.has(value.toUpperCase());
-          if (knownBookScans.has(value.toUpperCase())
-            || knownBookScans.has(value.replace(/[\s-]/g, '').toUpperCase())) return true;
+          if (knownCopyScans.has(value.toUpperCase())) return true;
+          // ISBN lookup is separator-insensitive but ISBN-shaped only, so
+          // a foreign label like E-019 never folds onto issued E019.
+          const isbn = value.replace(/[\\s-]/g, '').toUpperCase();
+          if (/^(?:[0-9]{9}[0-9X]|[0-9]{13})$/.test(isbn) && knownIsbnScans.has(isbn)) return true;
           const sep = value.lastIndexOf(':');
           if (sep <= 0) return false;
           const copies = knownRecordCopies[value.slice(0, sep)];
