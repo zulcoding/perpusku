@@ -159,6 +159,10 @@ test('camera competition prefers known library labels over foreign barcodes', ()
   expect(knownScan('9786026543219', 'book')).toBe(false);
   expect(preferKnownScans(['9786026543219', 'E020'], 'book')).toEqual(['E020']);
   expect(preferKnownScans(['E020', 'E021'], 'book')).toEqual(['E020', 'E021']);
+  // Single-copy ISBN + its own label = same copy, dedupes to the label;
+  // ISBN of one copy beside another copy's label stays ambiguous.
+  expect(preferKnownScans(['9786021234563', 'E019'], 'book')).toEqual(['E019']);
+  expect(preferKnownScans(['9786021234563', 'E020'], 'book')).toEqual(['9786021234563', 'E020']);
 }));
 
 test('conflicting item metadata aliases and multiple barcode columns reject the same batch', () => withStaffImport(async ({ store, upload }) => {

@@ -46,6 +46,12 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   const knownIsbnScans = jsonForScript([...isbnCounts].filter(([, rs]) => rs.length === 1 && copiesOf(rs[0]) === 1).map(([k]) => k));
   const knownRecordCopies = jsonForScript(Object.fromEntries(eligible.map(r => [r.id, copiesOf(r)])));
   const knownMemberScans = jsonForScript(members.map(m => String(m.code).toUpperCase()));
+  // Resolved-copy identity per known value, so a single-copy book's ISBN
+  // and its own label in one frame dedupe instead of blocking each other.
+  const scanIdentities = {};
+  for (const r of eligible) (r.copyCodes ?? []).forEach((c, i) => { scanIdentities[String(c).toUpperCase()] = `${r.id}:${i + 1}`; });
+  for (const [k, rs] of isbnCounts) if (rs.length === 1 && copiesOf(rs[0]) === 1) scanIdentities[k] = `${rs[0].id}:1`;
+  const knownScanIdentities = jsonForScript(scanIdentities);
   return `
     <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan kamera, pemindai USB, atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>
     ${error ? `<div class="notice danger" role="alert">${esc(error)}</div>` : ''}
@@ -106,6 +112,7 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         const knownIsbnScans = new Set(${knownIsbnScans});
         const knownRecordCopies = ${knownRecordCopies};
         const knownMemberScans = new Set(${knownMemberScans});
+        const knownScanIdentities = ${knownScanIdentities};
         const knownScan = (value, field) => {
           if (field === 'member') return knownMemberScans.has(value.toUpperCase());
           if (knownCopyScans.has(value.toUpperCase())) return true;
@@ -122,9 +129,23 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         // A known library/member code wins the frame: foreign barcodes
         // beside it never block or outrank it. Unknown-only frames keep
         // the old behavior (submit; server answers not-found).
+        const scanIdentity = (value, field) => {
+          if (field === 'member') return value.toUpperCase();
+          return knownScanIdentities[value.toUpperCase()]
+            ?? knownScanIdentities[value.replace(/[\\s-]/g, '').toUpperCase()]
+            ?? value;
+        };
         const preferKnownScans = (values, field) => {
           const known = values.filter(value => knownScan(value, field));
-          return known.length ? known : values;
+          if (!known.length) return values;
+          const byIdentity = new Map();
+          for (const value of known) {
+            const id = scanIdentity(value, field);
+            const prior = byIdentity.get(id);
+            // Prefer the copy label over the ISBN for the same copy.
+            if (!prior || (/^[0-9]{13}$/.test(prior.replace(/[\\s-]/g, '')) && !/^[0-9]{13}$/.test(value.replace(/[\\s-]/g, '')))) byIdentity.set(id, value);
+          }
+          return [...byIdentity.values()];
         };
         const checksumOk = (format, value) => {
           if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\\d+$/.test(value)) return true;
