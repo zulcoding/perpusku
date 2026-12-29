@@ -48,10 +48,11 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   const knownMemberScans = jsonForScript(members.map(m => String(m.code).toUpperCase()));
   // Resolved-copy identity per known value, so a single-copy book's ISBN
   // and its own label in one frame dedupe instead of blocking each other.
-  const scanIdentities = {};
-  for (const r of eligible) (r.copyCodes ?? []).forEach((c, i) => { scanIdentities[String(c).toUpperCase()] = `${r.id}:${i + 1}`; });
-  for (const [k, rs] of isbnCounts) if (rs.length === 1 && copiesOf(rs[0]) === 1 && !(k in scanIdentities)) scanIdentities[k] = `${rs[0].id}:1`;
-  const knownScanIdentities = jsonForScript(scanIdentities);
+  const labelIdentities = {}, isbnIdentities = {};
+  for (const r of eligible) (r.copyCodes ?? []).forEach((c, i) => { labelIdentities[String(c).toUpperCase()] = `${r.id}:${i + 1}`; });
+  for (const [k, rs] of isbnCounts) if (rs.length === 1 && copiesOf(rs[0]) === 1) isbnIdentities[k] = `${rs[0].id}:1`;
+  const knownLabelIdentities = jsonForScript(labelIdentities);
+  const knownIsbnIdentities = jsonForScript(isbnIdentities);
   return `
     <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan kamera, pemindai USB, atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>
     ${error ? `<div class="notice danger" role="alert">${esc(error)}</div>` : ''}
@@ -112,7 +113,8 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         const knownIsbnScans = new Set(${knownIsbnScans});
         const knownRecordCopies = ${knownRecordCopies};
         const knownMemberScans = new Set(${knownMemberScans});
-        const knownScanIdentities = ${knownScanIdentities};
+        const knownLabelIdentities = ${knownLabelIdentities};
+        const knownIsbnIdentities = ${knownIsbnIdentities};
         const knownScan = (value, field) => {
           if (field === 'member') return knownMemberScans.has(value.toUpperCase());
           if (knownCopyScans.has(value.toUpperCase())) return true;
@@ -131,9 +133,10 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
         // the old behavior (submit; server answers not-found).
         const scanIdentity = (value, field) => {
           if (field === 'member') return value.toUpperCase();
-          return knownScanIdentities[value.toUpperCase()]
-            ?? knownScanIdentities[value.replace(/[\\s-]/g, '').toUpperCase()]
-            ?? value;
+          if (knownLabelIdentities[value.toUpperCase()]) return knownLabelIdentities[value.toUpperCase()];
+          const isbn = value.replace(/[\\s-]/g, '').toUpperCase();
+          if (/^(?:[0-9]{9}[0-9X]|[0-9]{13})$/.test(isbn) && knownIsbnIdentities[isbn]) return knownIsbnIdentities[isbn];
+          return value;
         };
         const preferKnownScans = (values, field) => {
           const known = values.filter(value => knownScan(value, field));

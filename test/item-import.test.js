@@ -181,6 +181,10 @@ test('ISBN alias never overwrites an issued numeric label identity', () => {
   const { selectScanValues } = new Function(`${block[0].replace(/const checksumOk$/, '')}; return { selectScanValues };`)();
   expect(selectScanValues([{ format: 'code_128', value: 'E019' }, { format: 'code_128', value: '9786021234563' }], 'book'))
     .toEqual(['E019', '9786021234563']);
+  expect(selectScanValues([{ format: 'code_128', value: '9786021234563' }, { format: 'code_128', value: '978-602-123456-3' }], 'book'))
+    .toEqual(['9786021234563', '978-602-123456-3']);
+  expect(selectScanValues([{ format: 'code_128', value: 'E019' }, { format: 'code_128', value: '978-602-123456-3' }], 'book'))
+    .toEqual(['E019']);
 });
 
 test('conflicting item metadata aliases and multiple barcode columns reject the same batch', () => withStaffImport(async ({ store, upload }) => {
