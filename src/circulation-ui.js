@@ -31,6 +31,16 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
   const stepBar = `<ol class="desk-steps" aria-label="Tahap transaksi">${steps.map((label, i) =>
     `<li${i + 1 === stepNow ? ' aria-current="step"' : ''} class="${i + 1 < stepNow ? 'done' : i + 1 === stepNow ? 'now' : ''}"><span>${i + 1}</span>${label}</li>`).join('')}</ol>`;
   const memberStrip = person && !preview ? `<div class="desk-member"><span class="avatar">${icon('users')}</span><span><strong>${esc(person.name)}</strong><small class="mono">${esc(person.code)} · ${active.filter(l => l.memberId === person.id).length} pinjaman aktif</small></span>${checkout ? '<a class="btn ghost" href="/sirkulasi?mode=pinjam">Ganti Anggota</a>' : ''}</div>` : '';
+  // Known scan values for camera competition (Dot #75 follow-up): a code
+  // this library actually issued must outrank a foreign barcode in the
+  // same frame. Staff-only page; values are already visible in Katalog.
+  const jsonForScript = value => JSON.stringify(value).replace(/</g, '\\u003c');
+  const knownBookScans = jsonForScript([...new Set(records.flatMap(r => [
+    ...(r.copyCodes ?? []).map(c => String(c).toUpperCase()),
+    ...(r.isbn ? [String(r.isbn).replace(/[\s-]/g, '').toUpperCase()] : []),
+  ]))]);
+  const knownRecordCopies = jsonForScript(Object.fromEntries(records.map(r => [r.id, copiesOf(r)])));
+  const knownMemberScans = jsonForScript(members.map(m => String(m.code).toUpperCase()));
   return `
     <div class="page-intro"><div><h2>Meja Sirkulasi</h2><p>Pindai dengan kamera, pemindai USB, atau ketik kode, lalu tekan Enter.</p></div><span class="badge accent">Masa pinjam ${LOAN_DAYS} hari</span></div>
     ${error ? `<div class="notice danger" role="alert">${esc(error)}</div>` : ''}
@@ -87,6 +97,26 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
           : /^[A-Za-z0-9_-]+:[1-9][0-9]*$/.test(value)
             || /^(?:[0-9]{9}[0-9Xx]|[0-9]{13})$/.test(value.replace(/[\\s-]/g, ''))
             || (${records.some(record => record.copyCodes?.length)} && ${ITEM_CODE_PATTERN}.test(value));
+        const knownBookScans = new Set(${knownBookScans});
+        const knownRecordCopies = ${knownRecordCopies};
+        const knownMemberScans = new Set(${knownMemberScans});
+        const knownScan = (value, field) => {
+          if (field === 'member') return knownMemberScans.has(value.toUpperCase());
+          if (knownBookScans.has(value.toUpperCase())
+            || knownBookScans.has(value.replace(/[\s-]/g, '').toUpperCase())) return true;
+          const sep = value.lastIndexOf(':');
+          if (sep <= 0) return false;
+          const copies = knownRecordCopies[value.slice(0, sep)];
+          const ordinal = value.slice(sep + 1);
+          return Number.isInteger(copies) && /^[1-9][0-9]*$/.test(ordinal) && Number(ordinal) <= copies;
+        };
+        // A known library/member code wins the frame: foreign barcodes
+        // beside it never block or outrank it. Unknown-only frames keep
+        // the old behavior (submit; server answers not-found).
+        const preferKnownScans = (values, field) => {
+          const known = values.filter(value => knownScan(value, field));
+          return known.length ? known : values;
+        };
         const checksumOk = (format, value) => {
           if (!/^(ean_13|ean_8|upc_a)$/.test(format) || !/^\\d+$/.test(value)) return true;
           const digits = [...value].map(Number), check = digits.pop();
@@ -137,9 +167,11 @@ export function circulationView({ snapshot, mode, member, preview, token, csrf, 
                 // barcodes that happen to be in frame at the same time.
                 const rank = code => /^(qr_code|code_128|code_39)$/.test(code.format) ? 0
                   : code.format === 'ean_13' && /^97[89]/.test(code.rawValue.trim()) ? 1 : 2;
-                const candidates = found
+                const shaped = found
                   .filter(code => { const v = code.rawValue?.trim(); return v && scanValueOk(v, limit) && scanShapeOk(v, scan.name) && checksumOk(code.format, v); })
                   .sort((a, b) => rank(a) - rank(b));
+                const knownValues = new Set(preferKnownScans(shaped.map(code => code.rawValue.trim()), scan.name));
+                const candidates = shaped.filter(code => knownValues.has(code.rawValue.trim()));
                 // Retail barcodes never compete with a library code/ISBN.
                 const usable = candidates.some(code => rank(code) < 2) ? candidates.filter(code => rank(code) < 2) : candidates;
                 const distinct = [...new Set(usable.map(code => code.rawValue.trim()))];
