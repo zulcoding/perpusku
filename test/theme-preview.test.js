@@ -95,7 +95,9 @@ test('admin side-by-side preview is guarded and renders real data without applyi
     const pageHtml = await page.text();
     expect(pageHtml).toContain('Aktif: Editorial Klasik');
     expect(pageHtml).toContain('Calon: Lontar');
-    expect(pageHtml).toContain('/pengaturan/pratinjau-tema/render?theme=lontar&surface=katalog');
+    expect(pageHtml).toContain('/pengaturan/pratinjau-tema/render?theme=lontar&surface=katalog&mode=light');
+    expect(pageHtml).toContain('>Terang</a>');
+    expect(pageHtml).toContain('mode=dark">Gelap</a>');
     expect(pageHtml).toContain('Keluar dari semua perangkat');
     const render = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing', auth);
     expect(render.status).toBe(200);
@@ -103,8 +105,36 @@ test('admin side-by-side preview is guarded and renders real data without applyi
     const renderHtml = await render.text();
     expect(renderHtml).toContain('data-theme="lontar"');
     expect(renderHtml).toContain('Perpustakaan Pratinjau');
+    const dark = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing&mode=dark', auth);
+    expect(await dark.text()).toContain('data-color-mode="dark"');
+    expect((await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&mode=sepia', auth)).status).toBe(422);
     expect((await app.request('/pengaturan/pratinjau-tema/render?theme=bukan-tema', auth)).status).toBe(400);
     expect((await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=admin', auth)).status).toBe(422);
+    // Revision-mismatch redirect preserves mode (Astra #73 P2): Gelap must
+    // not silently become Terang, and an invalid mode must still reach
+    // validation (422) after the redirect instead of bypassing it.
+    const snapshot = store.circulationSnapshot.bind(store);
+    store.circulationSnapshot = async () => ({ ...(await snapshot()), revision: 'stale-revision' });
+    let staleDarkLocation; let staleInvalidLocation;
+    try {
+      const staleDark = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=katalog&mode=dark', auth);
+      expect(staleDark.status).toBe(302);
+      staleDarkLocation = staleDark.headers.get('location');
+      expect(staleDarkLocation).toBe('/pengaturan/pratinjau-tema/render?theme=lontar&surface=katalog&mode=dark');
+      const staleActive = await app.request('/pengaturan/pratinjau-tema/render?active=1&surface=login&mode=dark', auth);
+      expect(staleActive.headers.get('location')).toBe('/pengaturan/pratinjau-tema/render?active=1&surface=login&mode=dark');
+      const staleInvalid = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing&mode=sepia', auth);
+      staleInvalidLocation = staleInvalid.headers.get('location');
+      expect(staleInvalidLocation).toBe('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing&mode=sepia');
+      const staleDefault = await app.request('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing', auth);
+      expect(staleDefault.headers.get('location')).toBe('/pengaturan/pratinjau-tema/render?theme=lontar&surface=landing&mode=light');
+    } finally {
+      store.circulationSnapshot = snapshot;
+    }
+    const followedDark = await app.request(staleDarkLocation, auth);
+    expect(followedDark.status).toBe(200);
+    expect(await followedDark.text()).toContain('data-color-mode="dark"');
+    expect((await app.request(staleInvalidLocation, auth)).status).toBe(422);
     // Preview never applies: active theme is still the installed default.
     expect((await store.getConfig()).theme).toBe('editorial');
     const pengaturan = await (await app.request('/pengaturan', auth)).text();
@@ -163,4 +193,24 @@ test('katalog preview bounds a multi-thousand-title catalog under the byte cap (
   expect(other.ok).toBe(true);
   expect(other.html).toContain('Judul 0000');
   expect(other.html).not.toContain('Judul 1999');
+});
+
+test('built-in preview CSS bundle is byte-identical to installed, mode pinned (issue #59)', async () => {
+  const { cssForResolvedTheme } = await import('../src/ui-css.js');
+  for (const theme of THEMES) {
+    for (const mode of ['light', 'dark']) {
+      const render = renderThemePreview(theme.package, { mode });
+      expect(render.ok).toBe(true);
+      const style = render.html.match(/<style>([\s\S]*?)<\/style>/)[1];
+      expect(style).toBe(cssForResolvedTheme(theme));
+      expect(render.html).toContain(`data-color-mode="${mode}"`);
+      // Preview must not read/write the saved pk-theme preference.
+      expect(render.html).not.toContain("localStorage.getItem('pk-theme')");
+      expect(render.html).not.toContain("localStorage.setItem('pk-theme'");
+      expect(render.html).toContain('function pkTheme()');
+    }
+  }
+  const custom = renderThemePreview(senja(), { mode: 'dark' });
+  expect(custom.html).toContain('data-color-mode="dark"');
+  expect(custom.html).not.toContain('pk-theme');
 });
